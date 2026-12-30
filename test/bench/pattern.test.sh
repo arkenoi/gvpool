@@ -113,7 +113,7 @@ wait_until 30 named "$w1" "^\(\[.*\] \)\?Tor Browser"; check title-as-before $? 
 # Last, because the strip that names the file lies on the picture.
 copy_in gvp-proxy-1 report.bin 1000003; check file-comes-in $? "$(cat "$BLOG/copy-in.txt")"
 copy_in gvp-proxy-1 report.bin 5; [ "$(cat "$BLOG/copy-in.txt")" = 17 ]; check file-is-not-replaced $? "$(cat "$BLOG/copy-in.txt")"
-sleep 2; e2e_shot file
+sleep 8; e2e_shot file
 
 # It is in the downloads now, and goes out: "Send to qube..." is in one of the
 # two lines of the strip. The other qube breaks off the first time.
@@ -133,7 +133,6 @@ copy_out() {
 }
 copy_out; check file-is-offered $? "$(calls qubes.Filecopy) calls"
 sleep 5; e2e_shot file-not-sent
-sleep 40; ps | grep '[c]opy-out' | sed 's/^/FILEOUT /'; sed 's/^/FILEOUT /' /run/bench/copy-out.log
 [ -e /run/bench/copy-out.first ] && [ -n "$(size_of "$w1")" ]; check window-outlives-a-broken-copy $?
 copy_out; check file-is-offered-again $? "$(calls qubes.Filecopy) calls"
 sent() { [ -s /run/bench/copy-out.txt ]; }
@@ -141,8 +140,6 @@ wait_until 60 sent
 want=$(python3 -I -c 'import random, zlib; print(zlib.crc32(random.Random(1000003).randbytes(1000003)))')
 [ "$(cat /run/bench/copy-out.txt)" = "report.bin 1000003 $want True" ]; check file-goes-out $? "$(cat /run/bench/copy-out.txt)"
 sleep 3; e2e_shot file-sent
-sed 's/^/FILEOUT /' /run/bench/copy-out.log
-tail -45 "$(console gvp-proxy-1)" | sed 's/^/FILEOUT /'
 
 qtb-xprobe close -w "$w1"
 wait_until "$GVP_WAIT" gone gvp-proxy-1; check proxy-1-ends-with-browser $?

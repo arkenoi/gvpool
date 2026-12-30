@@ -45,12 +45,16 @@ fn get(path: &str) -> Result<usize> {
 fn download() -> Result<()> {
     let home = std::env::var("HOME").unwrap_or("/home/user".into());
     std::fs::create_dir_all(format!("{home}/Downloads"))?;
+    let mut sizes = std::collections::HashMap::new();
     loop {
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_secs(2));
         let Ok(qubes) = std::fs::read_dir(format!("{home}/QubesIncoming")) else { continue };
         for f in qubes.flatten().filter_map(|d| std::fs::read_dir(d.path()).ok()).flatten().flatten() {
             let to = format!("{home}/Downloads/{}", f.file_name().to_string_lossy());
-            if f.path().is_file() && !std::path::Path::new(&to).exists() {
+            // It has its name from the start: complete is what stops growing.
+            let size = f.metadata()?.len();
+            let complete = sizes.insert(f.path(), size) == Some(size);
+            if complete && f.path().is_file() && !std::path::Path::new(&to).exists() {
                 std::fs::copy(f.path(), format!("{to}.part"))?;
                 std::fs::rename(format!("{to}.part"), to)?;
             }

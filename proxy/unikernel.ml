@@ -187,7 +187,6 @@ let exact ty body n = if String.length body <> n then violation "message %d has 
    user decides in dom0's question, as with any other qube. *)
 let click_counts = 5.
 
-let tr_in = ref 0 and tr_out = ref 0 and tr_ack = ref 0 and tr_st = ref "-" and tr_rd = ref "-"
 let file_message t (ty, body) =
   (if ty = in_ack then (
      exact ty body 4;
@@ -205,7 +204,6 @@ let file_message t (ty, body) =
    else if ty = out_data then
      match t.going with
      | Some g ->
-         tr_in := !tr_in + String.length body;
          g.owed <- g.owed + String.length body;
          if g.owed > file_window then violation "more of a file than was asked for";
          Queue.push body g.queue;
@@ -414,32 +412,24 @@ let receive t ~from flow =
 
 (* The user sends a file: dom0 asks which qube it is for. *)
 let send_file t qrexec =
-  tr_in := 0; tr_out := 0; tr_ack := 0;
-  let rec tick n = if n = 0 then Lwt.return_unit else (
-    Log.warn (fun f -> f "FILEOUT in %d out %d ack %d write %s read %s going %b" !tr_in !tr_out !tr_ack !tr_st !tr_rd (t.going <> None));
-    Mirage_sleep.ns 1_000_000_000L >>= fun () -> tick (n - 1)) in
-  Lwt.async (fun () -> tick 12);
   match t.going with
   | None -> Lwt.return_unit
   | Some g ->
       let finished, finish = Lwt.wait () in
       let rec write flow =
         match Queue.take_opt g.queue with
-        | None -> tr_st := "empty"; Lwt_condition.wait g.queued >>= fun () -> write flow
-        | Some "" -> tr_st := "giveup"; Lwt.return_unit
+        | None -> Lwt_condition.wait g.queued >>= fun () -> write flow
+        | Some "" -> Lwt.return_unit
         | Some s -> (
-            tr_st := "writing " ^ string_of_int (String.length s);
             Qubes.RExec.Client_flow.write flow s >>= function
             | `Eof -> fst (Lwt.wait ()) (* the answer can still come *)
             | `Ok () ->
                 g.owed <- g.owed - String.length s;
-                tr_out := !tr_out + String.length s; tr_st := "acking";
-                if match t.going with Some g' -> g' == g | None -> false then to_bridge t (message out_ack (words [ String.length s ])) >>= fun () -> (tr_ack := !tr_ack + String.length s; write flow)
+                if match t.going with Some g' -> g' == g | None -> false then to_bridge t (message out_ack (words [ String.length s ])) >>= fun () -> write flow
                 else Lwt.return_unit)
       in
       let rec read flow =
-        tr_rd := "reading";
-        Qubes.RExec.Client_flow.read flow >>= fun r -> tr_rd := (match r with `Stdout s -> "out " ^ string_of_int (String.length s) | `Stderr _ -> "err" | `Eof -> "eof" | `Exit_code _ -> "exit"); match r with
+        Qubes.RExec.Client_flow.read flow >>= function
         | `Stdout "" | `Stderr _ -> read flow
         | `Stdout s -> in_pieces max_file_reply s (fun s -> to_bridge t (message out_reply s)) >>= fun () -> read flow
         | `Eof | `Exit_code _ -> Lwt.return_unit

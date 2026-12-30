@@ -7,39 +7,10 @@ other qube is killed. The next one takes the file and notes its checksum in
 import os
 import struct
 import sys
-import time
 import zlib
 
 first = "/run/bench/copy-out.first"
-begin = time.monotonic()
-
-
-class Input:
-    """Standard input; notes when how much of it has come."""
-
-    def __init__(self):
-        self.total, self.noted, self.log = 0, 0, open("/run/bench/copy-out.log", "a", buffering=1)
-        self.note("called")
-
-    def note(self, what):
-        self.log.write(f"{os.getpid()} {time.monotonic() - begin:.2f} s: {what}\n")
-
-    def read(self, n):
-        data = b""
-        while len(data) < n:
-            d = os.read(0, n - len(data))
-            if not d:
-                self.note(f"end after {self.total} bytes")
-                break
-            data += d
-            self.total += len(d)
-            if self.total - self.noted >= 32768 or self.total < 2000:
-                self.noted = self.total
-                self.note(f"{self.total} bytes")
-        return data
-
-
-inp = Input()
+inp = sys.stdin.buffer
 got = inp.read(32)
 if not os.path.exists(first):
     open(first, "w").close()
