@@ -133,6 +133,7 @@ copy_out() {
 }
 copy_out; check file-is-offered $? "$(calls qubes.Filecopy) calls"
 sleep 5; e2e_shot file-not-sent
+ps | grep '[c]opy-out\|[q]rexec-client' || true
 [ -e /run/bench/copy-out.first ] && [ -n "$(size_of "$w1")" ]; check window-outlives-a-broken-copy $?
 copy_out; check file-is-offered-again $? "$(calls qubes.Filecopy) calls"
 sent() { [ -s /run/bench/copy-out.txt ]; }
@@ -140,6 +141,7 @@ wait_until 60 sent
 want=$(python3 -I -c 'import random, zlib; print(zlib.crc32(random.Random(1000003).randbytes(1000003)))')
 [ "$(cat /run/bench/copy-out.txt)" = "report.bin 1000003 $want True" ]; check file-goes-out $? "$(cat /run/bench/copy-out.txt)"
 sleep 3; e2e_shot file-sent
+sed 's/^/log gvp-proxy-1: /' "$(console gvp-proxy-1)" | tail -15
 
 qtb-xprobe close -w "$w1"
 wait_until "$GVP_WAIT" gone gvp-proxy-1; check proxy-1-ends-with-browser $?
