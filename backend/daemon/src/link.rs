@@ -90,7 +90,6 @@ fn greet(shared: &Shared, proxy: &mut UnixStream) -> Result<Option<(Decoder, Sur
                     });
                 }
                 proto::ACTIVATE => {
-                    eprintln!("gvpoold: DBG activate is here");
                     found = Some(m);
                     break;
                 }
@@ -124,7 +123,6 @@ fn relay(s: &mut Session, proxy: &mut UnixStream, mut input: Decoder, surface: &
     let mut rects: Vec<Rect> = Vec::new();
     let mut buf = vec![0; 65536];
     let mut next = Some(activate);
-    let mut dbg = 0;
     loop {
         // proxy -> session
         while let Some(m) = next.take().map_or_else(|| input.pop(), |m| Ok(Some(m))).map_err(bad)? {
@@ -153,10 +151,6 @@ fn relay(s: &mut Session, proxy: &mut UnixStream, mut input: Decoder, surface: &
         }
         // What was painted is copied when the proxy has taken everything
         // before it: a slow screen gets fewer pictures, not older ones.
-        if dbg < 12 {
-            dbg += 1;
-            eprintln!("gvpoold: DBG round {dbg}: {} bytes for the proxy, {} pictures", to_proxy.len(), rects.len());
-        }
         flush(proxy, &mut to_proxy)?;
         if to_proxy.is_empty() && !rects.is_empty() {
             for r in rects.drain(..) {
