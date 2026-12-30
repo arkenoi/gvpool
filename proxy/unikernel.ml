@@ -7,8 +7,9 @@
    checked and written anew: dom0 never reads a byte the backend chose
    without that.
 
-   It is a disposable: the shortcut in dom0's menu makes a new one and calls
-   qubes.StartApp+tor-browser in it. That call asks the backend for a browser
+   It is a disposable: a shortcut in dom0's menu makes a new one and calls
+   qubes.StartApp+tor-browser in it, or +tor-browser-safer for a browser that
+   starts at its security level Safer. That call asks the backend for a browser
    and lasts as long as the browser does; then this qube is gone too. Until
    the call it does nothing but answer, so Qubes can start it in advance and
    pause it for as long as it likes (preload-dispvm-max). *)
@@ -24,11 +25,12 @@ module Log = (val Logs.src_log src : Logs.LOG)
 
 let service = "gvp.Display"
 let shortcut = "tor-browser"
+let shortcut_safer = "tor-browser-safer"
 
 (* The backend can be off, or just on its way out after the last browser;
    for so long a new one is asked for. *)
 let patience = 90.
-let bridge_protocol = 1
+let bridge_protocol = 2
 
 (* 1.8; dom0's daemon takes the lower one of this and its own *)
 let gui_protocol = 0x1_0008
@@ -150,7 +152,7 @@ let show t (w, h) =
         [
           (create, words [ t.x; t.y; w; h; 0; 0 ]);
           (wmclass, field 64 "tor-browser" ^ field 64 "Navigator");
-          (wmname, field 128 t.title);
+          (wmname, window_title t.title);
           (* PMinSize, PMaxSize *)
           (window_hints, words [ 16 lor 32; min_width; min_height; p.width; p.height; 0; 0; 0; 0 ]);
           (* The whole picture whatever the window's size: dom0 shows its
@@ -172,13 +174,14 @@ let from_bridge ty =
   else if ty = cursor then Some 4
   else if ty = window_flags then Some 8
   else if ty = clipboard_data then Some max_clipboard
-  else if ty = busy || ty = out_begin then Some 0
+  else if ty = out_begin then Some 0
+  else if ty = busy then Some 4
   else if ty = in_ack then Some 4
   else if ty = in_reply then Some max_file_reply
   else if ty = out_data then Some max_file_data
   else None
 
-exception Busy
+exception Busy of int
 
 let exact ty body n = if String.length body <> n then violation "message %d has %d bytes instead of %d" ty (String.length body) n
 
@@ -222,7 +225,9 @@ let within picture (w, h) = (max 1 (min w picture.width), max 1 (min h picture.h
 
 let bridge_message t picture (ty, body) =
   let exact = exact ty body in
-  if ty = busy then Lwt.fail Busy
+  if ty = busy then (
+    exact 4;
+    Lwt.fail (Busy (u32 body 0)))
   else if ty = shmimage then (
     exact 16;
     match t.size with
@@ -248,7 +253,7 @@ let bridge_message t picture (ty, body) =
     exact 128;
     let s = match String.index_opt body '\000' with Some i -> String.sub body 0 i | None -> String.sub body 0 127 in
     t.title <- String.map (fun c -> if c < ' ' || c = '\127' then ' ' else c) s;
-    if t.shown then to_gui t wmname (field 128 t.title) else Lwt.return_unit)
+    if t.shown then to_gui t wmname (window_title t.title) else Lwt.return_unit)
   else if ty = cursor then (
     exact 4;
     let c = u32 body 0 in
@@ -463,7 +468,7 @@ type ending =
   | Not_there of string  (** no backend that answers: worth another try *)
   | Failed of string  (** what the user is told *)
 
-let browse t qrexec ~layout =
+let browse t qrexec ~layout ~safer:is_safer =
   call_backend qrexec >>= function
   | Error e -> Lwt.return (Not_there e)
   | Ok flow ->
@@ -495,6 +500,7 @@ let browse t qrexec ~layout =
           Xen_os.Xs.make () >>= fun xs ->
           Xen_os.Xs.(immediate xs (fun h -> read h "domid")) >>= fun self ->
           write (message grants (words (int_of_string self :: picture.for_backend))) >>= fun () ->
+          (if is_safer then write (message safer "") else Lwt.return_unit) >>= fun () ->
           Log.info (fun f -> f "ready: %dx%d for domain %d" w h backend);
           t.picture <- Some picture;
           t.link <- Some write;
@@ -505,12 +511,13 @@ let browse t qrexec ~layout =
                 [ serve_bridge t picture reader; send_unsent t; (Lwt_condition.wait t.silent >>= fun () -> Lwt.fail Closed) ])
             (function
               | Closed -> Lwt.return (if t.size <> None then Over else Failed "the browser did not start")
-              | Busy -> Lwt.return (Failed "all browsers are in use, or memory is short")
+              | Busy why when why = busy_alarm -> Lwt.return (Failed "a browser was attacked. Close all others, then new ones can start")
+              | Busy _ -> Lwt.return (Failed "all browsers are in use, or memory is short")
               | e -> Lwt.reraise e))
 
-let rec browse_until t qrexec ~layout stop =
+let rec browse_until t qrexec ~layout ~safer stop =
   Lwt.catch
-    (fun () -> browse t qrexec ~layout)
+    (fun () -> browse t qrexec ~layout ~safer)
     (function
       | Closed -> Lwt.return (Failed "the browser did not start")
       | Violation s ->
@@ -521,7 +528,7 @@ let rec browse_until t qrexec ~layout stop =
   >>= function
   | Not_there e when seconds () < stop ->
       Log.info (fun f -> f "%s: %s; trying again" service e);
-      Mirage_sleep.ns 1_000_000_000L >>= fun () -> browse_until t qrexec ~layout stop
+      Mirage_sleep.ns 1_000_000_000L >>= fun () -> browse_until t qrexec ~layout ~safer stop
   | Not_there e ->
       Log.err (fun f -> f "%s: %s" service e);
       Lwt.return (Failed "the backend does not answer")
@@ -544,7 +551,8 @@ let notice t text =
 
 (* ---- what dom0 calls here ---- *)
 
-type wish = { wanted : unit Lwt.t; want : unit Lwt.u; code : int Lwt.t; finish : int Lwt.u }
+(* [wanted]: whether at level Safer *)
+type wish = { wanted : bool Lwt.t; want : bool Lwt.u; code : int Lwt.t; finish : int Lwt.u }
 
 let wish () =
   let wanted, want = Lwt.wait () and code, finish = Lwt.wait () in
@@ -565,10 +573,10 @@ let handler wish ~receive ~user:_ cmd flow =
   in
   match name with
   | "qubes.WaitForRunningSystem" | "qubes.WaitForSession" | "qubes.SetDateTime" -> Lwt.return 0
-  | "qubes.StartApp" when arg <> shortcut -> refuse "this qube has only the application tor-browser"
+  | "qubes.StartApp" when arg <> shortcut && arg <> shortcut_safer -> refuse "this qube has only the applications tor-browser and tor-browser-safer"
   | "qubes.StartApp" when not (Lwt.is_sleeping wish.wanted) -> refuse "this qube has a browser; every further one needs a new disposable"
   | "qubes.StartApp" ->
-      Lwt.wakeup_later wish.want ();
+      Lwt.wakeup_later wish.want (arg = shortcut_safer);
       (* qvm-run removes a disposable when its command ends *)
       wish.code
   | "qubes.Filecopy" -> (
@@ -607,9 +615,9 @@ let run () =
     (if l <> old then activate_browser t ~layout else Lwt.return_unit) >>= fun () -> watch_layout l bindings
   in
   let app =
-    wish.wanted >>= fun () ->
-    Log.info (fun f -> f "a browser is wanted");
-    browse_until t qrexec ~layout (seconds () +. patience) >>= function
+    wish.wanted >>= fun safer ->
+    Log.info (fun f -> f "a browser is wanted%s" (if safer then ", at level Safer" else ""));
+    browse_until t qrexec ~layout ~safer (seconds () +. patience) >>= function
     | Failed why ->
         Log.err (fun f -> f "%s" why);
         notice t why >|= fun () -> 1

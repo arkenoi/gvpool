@@ -370,10 +370,16 @@ impl Wm {
     }
 
     fn update_title(&mut self) -> Res<()> {
-        let Some(w) = self.wins.iter().rev().find(|w| !w.dialog) else { return Ok(()) };
-        let mut t = self.c.get_property(false, w.id, self.a._NET_WM_NAME, self.a.UTF8_STRING, 0, 256)?.reply()?.value;
-        if t.is_empty() {
-            t = self.c.get_property(false, w.id, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256)?.reply()?.value;
+        let mut t;
+        if let Some(w) = self.wins.iter().rev().find(|w| !w.dialog) {
+            t = self.c.get_property(false, w.id, self.a._NET_WM_NAME, self.a.UTF8_STRING, 0, 256)?.reply()?.value;
+            if t.is_empty() {
+                t = self.c.get_property(false, w.id, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256)?.reply()?.value;
+            }
+        } else if self.note.is_some() {
+            t = b"Tor Browser".to_vec();
+        } else {
+            return Ok(());
         }
         if let Some(note) = self.note {
             t = [note.as_bytes(), b" - ", &t].concat();

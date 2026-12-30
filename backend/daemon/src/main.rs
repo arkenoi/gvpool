@@ -9,18 +9,22 @@
 //! (`--recycle`), so that nothing outlives the sessions it saw.
 
 mod cgroup;
-mod link;
+mod confine;
+mod desk;
+mod relay;
 mod session;
 mod surface;
 mod tor;
 
+use desk::Desk;
 use session::Session;
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -40,7 +44,9 @@ pub struct Opts {
     listen: PathBuf,
     pub tor_command: Vec<String>,
     pub tor_control: bool,
-    recycle: Vec<String>,
+    /// group of what connects to the tor qube
+    pub tor_group: Option<u32>,
+    recycle: bool,
     pub start_timeout: Duration,
     pub session_log: Option<PathBuf>,
     pub fake_grants: Option<PathBuf>,
@@ -57,7 +63,8 @@ const USAGE: &str = "usage: gvpoold --screen WxH [options]
                         many as the qube has memory for at the start). dom0 may
                         change the qube's memory while it runs: a session is
                         started, and gets its whole limit, when it is there
-  --root DIR            root file system of the sessions (/usr/lib/gvpool/root)
+  --root FILE           erofs image, not compressed, that is the root file
+                        system of the sessions (/usr/lib/gvpool/root.erofs)
   --run DIR             work directory, on tmpfs (/run/gvpool)
   --runsc FILE          gVisor (/usr/lib/gvpool/runsc)
   --listen SOCKET       where proxies connect (/run/gvpool/display.sock)
@@ -66,7 +73,8 @@ const USAGE: &str = "usage: gvpoold --screen WxH [options]
                         run again with qtb.SocksMux+again when that has ended
   --tor-control         the other end of that has a control port too (the tor
                         unikernel, not qtb-muxd): the browser shows circuits
-  --recycle 'CMD'       run when the last used session has ended (nothing)
+  --recycle             end with status 75 when the last used session has
+                        ended: the qube shall be given up
   --start-timeout S     (60)
   --session-log DIR     keep what sessions print; it can tell what was browsed
 for tests:
@@ -78,9 +86,9 @@ impl Opts {
     fn parse(args: impl Iterator<Item = String>) -> std::result::Result<Opts, String> {
         let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         let mut o = Opts {
-            width: 0, height: 0, pool: 1, max: 0, session_mib: 1200, waiting_mib: 600, reserve_mib: 400, limits: true, root: "/usr/lib/gvpool/root".into(), run: "/run/gvpool".into(),
+            width: 0, height: 0, pool: 1, max: 0, session_mib: 1200, waiting_mib: 600, reserve_mib: 400, limits: true, root: "/usr/lib/gvpool/root.erofs".into(), run: "/run/gvpool".into(),
             runsc: "/usr/lib/gvpool/runsc".into(), listen: "/run/gvpool/display.sock".into(),
-            tor_command: words("/usr/bin/qrexec-client-vm --use-stdin-socket @default qtb.SocksMux"), tor_control: false, recycle: vec![],
+            tor_command: words("/usr/bin/qrexec-client-vm --use-stdin-socket @default qtb.SocksMux"), tor_control: false, tor_group: None, recycle: false,
             start_timeout: Duration::from_secs(60), session_log: None, fake_grants: None,
             cgroup: cgroup::Parent::default(),
         };
@@ -89,6 +97,10 @@ impl Opts {
         while let Some(a) = args.next() {
             if a == "--no-memory-limit" {
                 o.limits = false;
+                continue;
+            }
+            if a == "--recycle" {
+                o.recycle = true;
                 continue;
             }
             if a == "--tor-control" {
@@ -112,7 +124,6 @@ impl Opts {
                 "--runsc" => o.runsc = v.into(),
                 "--listen" => o.listen = v.into(),
                 "--tor-command" => o.tor_command = words(&v),
-                "--recycle" => o.recycle = words(&v),
                 "--start-timeout" => o.start_timeout = Duration::from_secs(num()?.into()),
                 "--session-log" => o.session_log = Some(v.into()),
                 "--fake-grants" => o.fake_grants = Some(v.into()),
@@ -163,6 +174,9 @@ fn sessions(total: u64, reserve: u64, each: u64) -> std::result::Result<usize, S
     }
 }
 
+/// Exit status that asks for the end of the qube; see gvpool.service.
+const GIVE_UP: i32 = 75;
+
 /// How often to look whether dom0 has given the qube more memory.
 const MEMORY_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -185,6 +199,8 @@ struct Pool {
     lifted: Vec<u64>,
     /// when a session was given out last
     given_out: Option<Instant>,
+    /// of the relays, by the number of their proxy
+    desks: Vec<(u64, Desk)>,
     count: Count,
 }
 
@@ -203,6 +219,9 @@ struct Count {
     short: bool,
     /// a session was in use
     used: bool,
+    /// something has broken out of a session, or tried to: no new ones in
+    /// this qube
+    alarm: bool,
     /// no more sessions: the qube is about to go
     closing: bool,
 }
@@ -214,7 +233,7 @@ impl Count {
         self.used && self.active == 0 && self.visitors == 0
     }
     fn wants_more(&self, ready: usize, o: &Opts) -> bool {
-        ready < o.pool.max(self.waiting) && ready + self.active < o.max && !self.closing
+        ready < o.pool.max(self.waiting) && ready + self.active < o.max && !self.closing && !self.alarm
     }
     /// Memory for the qube with one more waiting session, or with one more
     /// that has its whole limit. dom0's gvpool-manager calculates the same.
@@ -228,9 +247,19 @@ impl Count {
     }
 }
 
+/// What a proxy counts as.
+enum Place {
+    /// it has no session yet
+    Visitor,
+    Has(Session),
+    /// its session is over
+    Gone,
+}
+
 /// Why there is no session for a proxy.
 pub enum Refusal {
     Busy,
+    Alarm,
     Other(Error),
 }
 
@@ -278,7 +307,7 @@ impl Shared {
             match started {
                 Ok(s) => {
                     failures = 0;
-                    if p.count.closing {
+                    if p.count.closing || p.count.alarm {
                         drop(p);
                         s.end();
                     } else {
@@ -329,8 +358,14 @@ impl Shared {
                     break Ok(s);
                 }
                 eprintln!("gvpoold: session {} died while waiting", s.id);
+                if s.broken(Duration::ZERO) {
+                    self.alarm(&mut p);
+                }
                 s.end();
                 continue;
+            }
+            if p.count.alarm {
+                break Err(Refusal::Alarm);
             }
             let full = p.count.active >= self.o.max;
             let no_memory = p.count.short && begin.elapsed() >= SHORT_AFTER;
@@ -367,12 +402,125 @@ impl Shared {
         });
     }
 
+    /// After this there are no new browsers until the qube has been given up,
+    /// which is when the others are closed. They may be in the hands of
+    /// whoever did it, but one page must not be able to close all others.
+    fn alarm(&self, p: &mut Pool) {
+        if !std::mem::replace(&mut p.count.alarm, true) {
+            eprintln!("gvpoold: ALARM: a sandbox was broken; no more browsers in this qube");
+            p.ready.drain(..).for_each(Session::end);
+            p.desks.iter().for_each(|(_, d)| drop(d.send(desk::ALARM, &[], &[])));
+        }
+    }
+
+    /// One proxy, from its connection to its end.
+    fn serve(&'static self, number: u64, proxy: UnixStream) -> Result<()> {
+        // Without a HELLO the proxy tries again, and dom0 starts the qube anew.
+        if !self.enter() {
+            return Ok(());
+        }
+        let mut now = Place::Visitor;
+        let r = relay::start(&self.o, number, proxy).and_then(|(mut child, desk)| {
+            let mine = desk.try_clone().map(|d| self.lock().desks.push((number, d)));
+            let r = mine.and_then(|()| self.attend(number, &desk, &mut now));
+            self.lock().desks.retain(|(n, _)| *n != number);
+            let own = child.try_wait();
+            let _ = child.kill();
+            let st = child.wait()?;
+            // It does the same few things for everybody. If its own filter
+            // had to stop it, somebody else has told it what to do.
+            if matches!(own, Ok(Some(_))) && st.signal().is_some() || st.signal().is_some_and(|s| s != libc::SIGKILL) {
+                eprintln!("gvpoold: relay {number}: {st}");
+                self.alarm(&mut self.lock());
+            }
+            r
+        });
+        match now {
+            Place::Has(s) => self.done(s, Duration::ZERO),
+            Place::Visitor => self.leave(),
+            Place::Gone => {}
+        }
+        r
+    }
+
+    /// What the relay asks for.
+    fn attend(&'static self, number: u64, desk: &Desk, now: &mut Place) -> Result<()> {
+        let (w, h) = (self.o.width, self.o.height);
+        let (mut granted, mut wanted) = (false, false);
+        let begin = Instant::now();
+        let out_of_turn = || Error::new(ErrorKind::InvalidData, "a relay asked out of turn");
+        loop {
+            desk.timeout(if wanted { Duration::ZERO } else { PROXY_TIMEOUT.saturating_sub(begin.elapsed()).max(Duration::from_millis(1)) })?;
+            let Some(p) = desk.recv(relay::MAX_WHY.max(4 * (1 + surface::pages(w, h))))? else { return Ok(()) };
+            let old = if matches!(p.ty, desk::RENEW | desk::ENDED) { std::mem::replace(now, Place::Gone) } else { Place::Gone };
+            match (p.ty, old) {
+                (desk::GRANTED, _) if !granted => {
+                    let words: Vec<u32> = p.words().collect();
+                    let (domid, refs) = words.split_first().ok_or_else(out_of_turn)?;
+                    let (file, at) = match &self.o.fake_grants {
+                        Some(dir) => surface::pretended(dir, *domid, refs, w, h)?,
+                        None => surface::granted(*domid, refs, w, h)?,
+                    };
+                    desk.send(desk::PAGES, &at.to_le_bytes(), &[file.as_raw_fd()])?;
+                    granted = true;
+                }
+                (desk::WANTED, _) if granted && !wanted => wanted = true,
+                (desk::FAILED, _) => {
+                    eprintln!("gvpoold: relay {number}: {}", String::from_utf8_lossy(&p.body[..p.body.len().min(relay::MAX_WHY)]).escape_debug());
+                    return Ok(());
+                }
+                (desk::RENEW, Place::Has(old)) => {
+                    eprintln!("gvpoold: session {} asks for a new one in its place", old.id);
+                    // as a new proxy first, so that this is not the last session
+                    let entered = self.enter();
+                    self.done(old, Duration::ZERO);
+                    if !entered {
+                        return Ok(());
+                    }
+                    *now = Place::Visitor;
+                }
+                (desk::ENDED, Place::Has(old)) => {
+                    self.done(old, Duration::from_secs(2));
+                    return Ok(());
+                }
+                (_, old) => {
+                    if !matches!(old, Place::Gone) {
+                        *now = old;
+                    }
+                    return Err(out_of_turn());
+                }
+            }
+            if wanted && matches!(now, Place::Visitor) {
+                match self.take() {
+                    Ok(mut s) => {
+                        self.lift_when_there(&s);
+                        let r = s.hand_out(&self.o, desk);
+                        *now = Place::Has(s);
+                        r?;
+                    }
+                    Err(Refusal::Other(e)) => return Err(e),
+                    Err(r) => {
+                        let why = if matches!(r, Refusal::Alarm) { proto::BUSY_ALARM } else { proto::BUSY_FULL };
+                        desk.send(desk::REFUSED, &why.to_le_bytes(), &[])?;
+                        // until it has told the proxy and ended
+                        desk.timeout(Duration::from_secs(3))?;
+                        return desk.recv(0).map(drop);
+                    }
+                }
+            }
+        }
+    }
+
     /// Ends a used session and, if it was the last one, everything.
-    pub fn done(&self, s: Session) {
+    fn done(&self, mut s: Session, patience: Duration) {
         let id = s.id;
+        let broken = s.broken(patience);
         eprintln!("gvpoold: session {id} over");
         s.end();
         let mut p = self.lock();
+        if broken {
+            self.alarm(&mut p);
+        }
         p.count.active -= 1;
         // its cgroup is gone, so it cannot be lifted any more
         if let Some(i) = p.lifted.iter().position(|l| *l == id) {
@@ -383,23 +531,29 @@ impl Shared {
     }
 
     fn settle(&self, mut p: MutexGuard<'_, Pool>) {
-        if p.count.spent() && !p.count.closing && !self.o.recycle.is_empty() {
+        if p.count.spent() && !p.count.closing && self.o.recycle {
             p.count.closing = true;
             p.ready.drain(..).for_each(Session::end);
-            eprintln!("gvpoold: recycling");
-            match Command::new(&self.o.recycle[0]).args(&self.o.recycle[1..]).status() {
-                Ok(st) if st.success() => std::process::exit(0),
-                r => eprintln!("gvpoold: {:?}: {r:?}", self.o.recycle),
-            }
-            // The qube stays after all. systemd starts a new gvpoold in it,
+            eprintln!("gvpoold: the last browser is closed");
+            // If the qube stays after all, systemd starts a new gvpoold in it,
             // which takes proxies again and has its own last session.
-            std::process::exit(1);
+            std::process::exit(GIVE_UP);
         }
         self.changed.notify_all();
     }
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let [_, role, size, empty] = &args[..] {
+        if role == relay::ROLE {
+            if let Err(e) = relay::main(size, empty) {
+                relay::failed(&e.to_string());
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     let o = Opts::parse(std::env::args().skip(1)).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
@@ -410,23 +564,20 @@ fn main() {
     }
 }
 
-fn run(o: Opts) -> Result<()> {
-    for f in [&o.runsc, &o.root.join("gvp/bin/gvp-inner")] {
+fn run(mut o: Opts) -> Result<()> {
+    o.tor_group = confine::qubes_group();
+    for f in [&o.runsc, &o.root] {
         std::fs::metadata(f).map_err(|e| Error::new(e.kind(), format!("{}: {e}", f.display())))?;
     }
-    std::fs::create_dir_all(o.run.join("runsc"))?;
+    // the file system of the relays
+    std::fs::create_dir_all(o.run.join("empty"))?;
     if let Some(d) = &o.session_log {
         std::fs::create_dir_all(d)?;
     }
     // What a daemon that was killed left behind; its processes went with
-    // their cgroups already. (runsc/null-netns is a mount of gVisor's that
-    // all sandboxes share; it stays.)
-    let stale = |e: &std::fs::DirEntry, prefix: &str| e.file_name().to_string_lossy().starts_with(prefix);
-    for e in std::fs::read_dir(&o.run)?.flatten().filter(|e| stale(e, "session-")) {
-        session::remove_dir(&e.path())?;
-    }
-    for e in std::fs::read_dir(o.run.join("runsc"))?.flatten().filter(|e| stale(e, "gvp-") || stale(e, "runsc-gvp-")) {
-        std::fs::remove_file(e.path())?;
+    // their cgroups already.
+    for e in std::fs::read_dir(&o.run)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("session-")) {
+        std::fs::remove_dir_all(e.path())?;
     }
     let _ = std::fs::remove_file(&o.listen);
     let listener = UnixListener::bind(&o.listen)?;
@@ -435,9 +586,9 @@ fn run(o: Opts) -> Result<()> {
     let shared: &'static Shared = Box::leak(Box::new(Shared { o, pool: Mutex::default(), changed: Condvar::new() }));
     std::thread::spawn(|| shared.fill());
     eprintln!("gvpoold: listening; {} waiting session(s), {} at most, {} MiB each", shared.o.pool, shared.o.max, shared.o.session_mib);
-    for proxy in listener.incoming() {
+    for (number, proxy) in listener.incoming().enumerate() {
         let proxy = proxy?;
-        std::thread::spawn(move || match link::serve(shared, proxy) {
+        std::thread::spawn(move || match shared.serve(number as u64, proxy) {
             Ok(()) => {}
             Err(e) => eprintln!("gvpoold: proxy: {e}"),
         });

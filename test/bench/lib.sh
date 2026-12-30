@@ -110,7 +110,7 @@ no_browser() {
     proxy_start "$1"; check "$1-starts" $?
     start_app "$1" &
     GUEST_NAME=$1 e2e_guid_start "$(xl domid "$1")"
-    told() { w=$(e2e_list_windows 0 "Fata Morgana: $2" 600x90 | cut -d' ' -f1); [ -n "$w" ]; }
+    told() { w=$(e2e_list_windows 0 "\[FM\] Fata Morgana: $2" 600x90 | cut -d' ' -f1); [ -n "$w" ]; }
     wait_until 240 told "$1" "$2"; check "$1-says-why" $? "$2"
     e2e_shot "$1"
     [ -z "$w" ] || qtb-xprobe close -w "$w"

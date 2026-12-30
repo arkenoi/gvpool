@@ -6,7 +6,9 @@ GUI=fata-morgana                    # disposable template: the one the user sees
 TAG=gvp-proxy                       # its disposables have it from there
 TOR=gvp-tor                         # disposable template of --own-tor
 SHARED=core-tor-u                   # the one tor qube for all, made only if there is none
+OWN_KERNEL=gvp-backend              # of --small-kernel
 MARK=gvpool-managed                 # feature of the qubes made here
+GUARDS=gvpool-guards                # feature of a tor qube whose guards gvpool-manager keeps
 FILE_MARK=gvpool-managed-file       # in every file written here
 DESTDIR=${GVP_DESTDIR:-}            # for tests
 KERNELS=$DESTDIR/var/lib/qubes/vm-kernels
@@ -53,6 +55,28 @@ stop_all() {
         [ -n "$(disposables "$GUI")$(disposables "$TOR")" ] || break
         sleep 0.5
     done
+}
+# What a sandbox and a proxy rest on in dom0. Older ones have known holes that
+# a qube could use.
+NEEDED_XEN=4.19.6-10 NEEDED_GUI=4.3.21 NEEDED_KERNEL=6.18.53
+# below VERSION NEEDED
+below() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
+# old_versions: a line for everything that needs an update
+old_versions() {
+    local have at boot
+    if read -r have at < <(rpm -q --qf '%{VERSION}-%{RELEASE} %{INSTALLTIME}\n' xen-hypervisor 2> /dev/null); then
+        boot=$(sed -n 's/^btime //p' /proc/stat)
+        if below "$have" "$NEEDED_XEN"; then echo "Xen is $have: update dom0 to $NEEDED_XEN or later, and restart the computer"
+        elif [ "$at" -gt "$boot" ]; then echo "Xen was updated, but the old one still runs: restart the computer"; fi
+    else echo "the version of Xen could not be read; it should be $NEEDED_XEN or later"; fi
+    if have=$(rpm -q --qf '%{VERSION}\n' qubes-gui-daemon 2> /dev/null); then
+        ! below "$have" "$NEEDED_GUI" || echo "qubes-gui-daemon is $have: update dom0 to $NEEDED_GUI or later"
+    else echo "the version of qubes-gui-daemon could not be read; it should be $NEEDED_GUI or later"; fi
+    have=$(qvm-prefs "$BACKEND" kernel)
+    if [ "$have" = "$OWN_KERNEL" ]; then have=$(cat "$KERNELS/$OWN_KERNEL/version"); fi
+    if [[ $have =~ ^[0-9]+\.[0-9] ]]; then
+        ! below "${have%%-*}" "$NEEDED_KERNEL" || echo "the kernel of $BACKEND is $have: update dom0's kernel-qubes-vm to $NEEDED_KERNEL or later, and make that the default kernel of the qubes"
+    else echo "$BACKEND starts a kernel that is not from dom0 (${have:-its own}); it should be $NEEDED_KERNEL or later"; fi
 }
 # remove_tor NAME: if it was made here, and nothing else uses it
 remove_tor() {

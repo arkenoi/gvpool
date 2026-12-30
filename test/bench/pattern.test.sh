@@ -108,7 +108,7 @@ done
 [ "$ended" = 1 ]; check call-ended $? "$ended"
 wait_until 120 again; check tor-comes-back $?
 [ "$(calls "qtb.SocksMux+again")" -ge 1 ]; check asked-as-a-later-call $? "$(calls qtb.SocksMux) calls"
-wait_until 30 named "$w1" "^\(\[.*\] \)\?Tor Browser"; check title-as-before $? "$(name_of "$w1")"
+wait_until 30 named "$w1" "^\(\[.*\] \)\?\[FM\] Tor Browser"; check title-as-before $? "$(name_of "$w1")"
 
 # Last, because the strip that names the file lies on the picture.
 copy_in gvp-proxy-1 report.bin 1000003; check file-comes-in $? "$(cat "$BLOG/copy-in.txt")"

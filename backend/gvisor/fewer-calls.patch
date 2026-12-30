@@ -1,0 +1,100 @@
+The host's system calls that a session of gvpool does not need are taken out of
+the Sentry's filter; one that is made after all fails with ENOSYS.
+
+--- a/runsc/boot/filter/config/config.go
++++ b/runsc/boot/filter/config/config.go
+@@ -210,6 +210,13 @@
+ // using `vars` as override for variables defined during precompilation.
+ func rules(opt Options, vars precompiledseccomp.Values) (seccomp.SyscallRules, seccomp.SyscallRules) {
+ 	s := allowedSyscalls.Copy()
++	if withoutUnused(opt) {
++		s.Remove(unix.SYS_IOCTL)
++		s.Set(unix.SYS_IOCTL, sessionIoctls)
++		for _, sysno := range unusedSyscalls {
++			s.Remove(sysno)
++		}
++	}
+ 	s.Merge(selfPIDFilters(vars.GetUint64(selfPIDVarName)))
+ 	s.Merge(controlServerFilters(vars[controllerFDVarName]))
+ 	s.Merge(precompiledseccomp.VarSyscallRules(vendorSyscalls, opt.VendorSyscalls, vars))
+@@ -231,7 +238,7 @@
+ 	if opt.HostFS == HostFSReadWrite && (opt.NVProxy || opt.TPUProxy || opt.RDMAProxy) {
+ 		s.Merge(devGoferFilters())
+ 	}
+-	if !opt.HostNetwork {
++	if !opt.HostNetwork && !withoutUnused(opt) {
+ 		s.Merge(netstackLinkFilters())
+ 	}
+ 	if opt.NVProxy {
+--- a/runsc/boot/filter/config/unused.go
++++ b/runsc/boot/filter/config/unused.go
+@@ -0,0 +1,48 @@
++package config
++
++import (
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/abi/linux"
++	"gvisor.dev/gvisor/pkg/seccomp"
++)
++
++// The system calls that the Sentry makes for host files, terminals and network
++// devices. A session of gvpool has none of them: its files are in memory or in
++// one image, which stays open, and --network=none leaves only the loopback
++// device, which is the Sentry's own.
++var unusedSyscalls = []uintptr{
++	unix.SYS_DUP,
++	unix.SYS_FDATASYNC,
++	unix.SYS_FSTATFS,
++	unix.SYS_FSYNC,
++	unix.SYS_GETCPU,
++	unix.SYS_MEMFD_CREATE,
++	unix.SYS_MLOCK,
++	unix.SYS_MUNLOCK,
++	unix.SYS_READV,
++	unix.SYS_UTIMENSAT,
++}
++
++// Without the terminals. The platform adds its own.
++var sessionIoctls = seccomp.Or{
++	seccomp.PerArg{seccomp.NonNegativeFD{}, seccomp.EqualTo(linux.FIONREAD)},
++	seccomp.PerArg{seccomp.NonNegativeFD{}, seccomp.EqualTo(linux.TCGETS)},
++}
++
++// withoutUnused says whether these are options of such a session.
++func withoutUnused(opt Options) bool {
++	return opt.HostFS == HostFSNone && !opt.HostNetwork && !opt.PluginNetwork && !opt.CgoEnabled && !opt.ProfileEnable && !opt.NVProxy && !opt.TPUProxy && !opt.RDMAProxy
++}
++
++// Refused returns the system calls that fail instead of ending the Sentry, in
++// case one of them is made after all.
++func Refused(opt Options) seccomp.SyscallRules {
++	rules := seccomp.NewSyscallRules()
++	if withoutUnused(opt) {
++		for _, sysno := range append([]uintptr{unix.SYS_RECVMMSG, unix.SYS_SENDMMSG}, unusedSyscalls...) {
++			rules.Set(sysno, seccomp.MatchAll{})
++		}
++		rules.Set(unix.SYS_IOCTL, seccomp.MatchAll{})
++	}
++	return rules
++}
+--- a/runsc/boot/filter/filter.go
++++ b/runsc/boot/filter/filter.go
+@@ -20,6 +20,7 @@
+ 	"errors"
+ 	"fmt"
+ 
++	"golang.org/x/sys/unix"
+ 	"gvisor.dev/gvisor/pkg/log"
+ 	"gvisor.dev/gvisor/pkg/seccomp"
+ 	"gvisor.dev/gvisor/pkg/seccomp/precompiledseccomp"
+@@ -102,6 +103,10 @@
+ 				Rules:  rules,
+ 				Action: seccomp.Allow,
+ 			},
++			{
++				Rules:  config.Refused(opt),
++				Action: seccomp.ReturnError.Code(uint16(unix.ENOSYS)),
++			},
+ 		},
+ 		Options: seccompOpts,
+ 	}

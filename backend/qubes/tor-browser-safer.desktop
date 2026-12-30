@@ -1,0 +1,10 @@
+[Desktop Entry]
+# dom0 takes the menu entry of the disposable template fata-morgana from here.
+# Its disposables are unikernels that answer to this name; in a qube with
+# Linux there is nothing to start.
+Type=Application
+Name=Tor Browser (Safer)
+Comment=The same with its security level Safer: slower pages, fewer ways to attack it
+Exec=/bin/false
+Icon=/usr/share/pixmaps/fata-morgana.svg
+Categories=Network;WebBrowser;

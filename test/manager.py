@@ -6,6 +6,7 @@ PYTHONPATH must lead to qubesadmin (qubes-core-admin-client), xcffib, Xlib.
 """
 import asyncio
 import contextlib
+import datetime
 import importlib.machinery
 import importlib.util
 import os
@@ -291,6 +292,124 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.qmemman.set, {})
         self.qubesd.stop("gvp-backend")
         await self.runs(2)
+
+    def test_merge_guards(self):
+        a, b, c, d = "ABCD"
+        days = lambda: 100
+        kept = gm.merge_guards({}, [a], 1000, days)
+        self.assertEqual(kept, {a: [1100, 1000]})
+        kept = gm.merge_guards(kept, [b, a], 1003, days)
+        self.assertEqual(kept, {a: [1100, 1003], b: [1103, 1003]})
+        self.assertEqual(list(kept), [a, b])                            # the first one stays the first
+        kept = gm.merge_guards(kept, [c, a], 1004, days)
+        # a fourth only in place of one that has not been used for a week, the last of those
+        self.assertEqual(gm.merge_guards(kept, [d, a, b], 1005, days).keys(), {a, b, c})
+        self.assertEqual(list(gm.merge_guards(kept, [d], 1012, days)), [a, b, d])
+        # over, but still in use: remembered, and not taken for a new one
+        over = gm.merge_guards(kept, [a], 1100, days)
+        self.assertEqual(over[a], [1100, 1100])
+        self.assertNotIn(a, gm.merge_guards(over, [b], 1101, days))
+        self.assertEqual(gm.options_with("--uplink-tx-gso=on --guards=X", ["Y", "Z"]), "--uplink-tx-gso=on --guards=Y,Z")
+        self.assertEqual(gm.options_with("--guards=X", []), "")
+
+    async def test_guards(self):
+        a, b, c = (x * 40 for x in "ABC")
+        ready = lambda *g: f"ready guard={g[0]} circuits=3 consensus-valid-until=1 paths=100% guards={','.join(g)} clients=2"
+        said, today = {}, [740000]
+        self.qubesd.add("core-tor-u", klass="AppVM", state="Running", gvpool_guards="")
+        self.qubesd.add("gvp-tor", klass="AppVM", gvpool_guards="")
+        self.qubesd.add("other-tor", klass="AppVM", state="Running")
+        for n in "12":
+            self.qubesd.add(f"disp{n}", klass="DispVM", state="Running")
+            self.qubesd.vms[f"disp{n}"]["props"]["template"] = "gvp-tor"
+        app = qubesadmin.app.QubesLocal()
+        guards = gm.Guards(app, gm.Memory(app, None).get, status=lambda q: said.get(q, ""), today=lambda: today[0])
+        update = lambda: asyncio.get_running_loop().run_in_executor(None, guards.update)
+        qubes = "core-tor-u", "gvp-tor", "other-tor"
+        options = lambda: [self.qubesd.vms[q]["props"]["kernelopts"] for q in qubes]
+        for q in qubes:
+            self.qubesd.vms[q]["props"]["kernelopts"] = ""
+        said.update({"core-tor-u": "NOT READY (x) " + ready(a)[6:], "other-tor": ready(a)})
+        await update()
+        self.assertEqual(options(), ["", "", ""])
+        said.update({"core-tor-u": ready(a), "disp1": ready(b), "disp2": ready(b, c)})
+        await update()
+        self.assertEqual(options(), [f"--guards={a}", f"--guards={b},{c}", ""])
+        self.assertRegex(self.qubesd.vms["gvp-tor"]["features"]["gvpool-guards"], rf"^{b}:740\d\d\d:740000 {c}:740\d\d\d:740000$")
+        done = len(self.calls)
+        await update()
+        self.assertFalse([m for m, *_ in self.calls[done:] if m.endswith(".Set")])
+        # a guard for four months at most, though the tor qube runs on
+        today[0] += 121
+        await update()
+        self.assertEqual(options()[0], "")
+        # one that the user names is the only one
+        self.qubesd.vms["core-tor-u"]["props"]["kernelopts"] = f"--guard={c}"
+        said["core-tor-u"] = ready(b)
+        await update()
+        self.assertEqual(options()[0], f"--guard={c}")
+        # nothing but the exact form is taken from the tor qube
+        for text in ready(a).replace("guards=", "guards=--x,"), ready(a.lower()), "ready guards=" + a, "":
+            self.assertIsNone(gm.Guards.ANSWER.match(text), text)
+
+    def test_age(self):
+        self.assertEqual(gm.verdict(1000, 1000), (True, None))
+        self.assertEqual(gm.verdict(1034, 1000), (True, None))
+        self.assertEqual(gm.verdict(1035, 1000), (True, 35))
+        self.assertEqual(gm.verdict(1070, 1000), (False, 0))
+        # an urgent one is waiting since day 1010
+        self.assertEqual(gm.verdict(1010, 1000, 1010), (True, 3))
+        self.assertEqual(gm.verdict(1013, 1000, 1010), (False, 0))
+        self.assertEqual(gm.verdict(1013, 1000, 1010, 1020), (True, 7))
+        self.assertEqual(gm.verdict(1100, 1000, None, 1100), (False, 0))
+
+    async def test_an_old_release_is_not_started(self):
+        features = self.qubesd.vms["gvp-backend"]["features"]
+        features["gvpool-release"] = "2026010112 16.0.4 2026-01-01"
+        today, newer = [datetime.date(2026, 1, 20).toordinal()], [""]
+        app = qubesadmin.app.QubesLocal()
+        said = []
+        windows = [1]
+        age = gm.Age(app.domains["gvp-backend"], lambda: windows[0], tell=said.append, newer=lambda: newer[0], today=lambda: today[0])
+        update = lambda: asyncio.get_running_loop().run_in_executor(None, age.update)
+        self.assertTrue(await update())
+        self.assertEqual(said, [])
+        newer[0] = "2026012012 16.0.5 0\n"
+        self.assertTrue(await update())
+        self.assertTrue(await update())
+        self.assertEqual(len(said), 1)                      # once a day
+        self.assertIn("16.0.5 is ready", said[0])
+        today[0], newer[0] = datetime.date(2026, 2, 10).toordinal(), ""
+        self.assertTrue(await update())
+        self.assertIn("40 days old", said[1])
+        self.assertNotIn("prohibit-start", features)
+        newer[0] = "2026021012 16.0.6 1\n"
+        self.assertTrue(await update())
+        self.assertEqual(features["gvpool-urgent"], "2026-02-10")
+        today[0] += 3
+        self.assertFalse(await update())
+        self.assertIn("too old", features["prohibit-start"])
+        self.assertIn("does not start any more", said[2])
+        # a browser that is open stays; the one that waits does not come back
+        self.start_manager()
+        self.manager.age.newer, self.manager.age.today, self.manager.age.tell = age.newer, age.today, said.append
+        await self.until(lambda: "admin.vm.List" in [m for m, *_ in self.calls])
+        await asyncio.sleep(0.5)
+        self.assertEqual((self.state(), self.starts()), ("Halted", []))
+        await self.stop_manager()
+        features["gvpool-anyway"] = "2026-02-20"
+        self.start_manager()
+        self.manager.age.newer, self.manager.age.today, self.manager.age.tell = age.newer, age.today, said.append
+        await self.runs(1)
+        self.assertNotIn("prohibit-start", features)
+        # it runs without a window when its time is over
+        await self.stop_manager()
+        today[0] += 30
+        self.start_manager()
+        self.manager.age.newer, self.manager.age.today, self.manager.age.tell = age.newer, age.today, said.append
+        await self.until(lambda: self.state() == "Halted")
+        await asyncio.sleep(0.5)
+        self.assertEqual(self.starts(), ["gvp-backend"])
 
     def test_screen_size(self):
         self.assertEqual(gm.screen_size(["1920 1080 0 0 1 1", "1080 1920 1920 0 1 1"]), (3000, 1920))

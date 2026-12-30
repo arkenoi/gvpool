@@ -182,7 +182,8 @@ pub fn relay(desk: RawFd, state: RawFd) -> Result<()> {
 /// moment after the gate has opened, so the first request is sent again
 /// until something answers it or the browser gives up. When this connection
 /// ends, the browser says so in a bar with a button that makes a new one.
-pub fn control(mut browser: UnixStream, socks: &str) -> Result<()> {
+/// `told` gets a byte for each new identity the browser has asked tor for.
+pub fn control(mut browser: UnixStream, socks: &str, told: RawFd) -> Result<()> {
     let (mut first, mut reply) = (vec![0; 4096], vec![0; 4096]);
     let n = browser.read(&mut first)?;
     if n == 0 {
@@ -204,7 +205,20 @@ pub fn control(mut browser: UnixStream, socks: &str) -> Result<()> {
         browser.write_all(&reply[..answered])?;
         let (mut from, mut to) = (browser.try_clone()?, tor.try_clone()?);
         let up = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut from, &mut to);
+            let (mut buf, mut line) = (vec![0; 4096], Vec::new());
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                if to.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                for b in &buf[..n] {
+                    if *b != b'\n' {
+                        line.push(*b);
+                        line.truncate(64);
+                    } else if std::mem::take(&mut line).trim_ascii().eq_ignore_ascii_case(b"SIGNAL NEWNYM") {
+                        let _ = cvt(unsafe { libc::write(told, b"n".as_ptr().cast(), 1) } as i32);
+                    }
+                }
+            }
             to.shutdown(Shutdown::Write)
         });
         let _ = std::io::copy(&mut tor, &mut browser);

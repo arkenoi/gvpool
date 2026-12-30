@@ -26,6 +26,7 @@ class Qubesd:
         self.vms, self.listeners, self.next_xid = {}, set(), 10
         self.boot_time, self.fail_start = 0.05, set()
         self.kernels = lambda: ["6.12.47-1.fc41"]
+        self.defaults = dict(DEFAULTS)
         self.server, self.answering = None, 0
         self.add("dom0", klass="AdminVM", state="Running", xid=0)
 
@@ -107,9 +108,9 @@ class Qubesd:
         fixed = {"xid": ("int", vm["xid"]), "klass": ("str", vm["class"]), "name": ("str", name), "is_preload": ("bool", bool(vm.get("preload")))}
         if prop in fixed:
             return False, *fixed[prop]
-        if prop not in DEFAULTS or (prop == "template" and prop not in vm["props"]):
+        if prop not in self.defaults or (prop == "template" and prop not in vm["props"]):
             raise Fault("no such property: " + prop)
-        kind, default = DEFAULTS[prop]
+        kind, default = self.defaults[prop]
         return prop not in vm["props"], kind, vm["props"].get(prop, default)
 
     def answer_property(self, name, prop):
@@ -117,7 +118,7 @@ class Qubesd:
         return f"default={is_default} type={kind} {value}"
 
     def properties(self, name):
-        return [p for p in ("xid", "klass", "name", "is_preload", *DEFAULTS) if p != "template" or p in self.vms[name]["props"]]
+        return [p for p in ("xid", "klass", "name", "is_preload", *self.defaults) if p != "template" or p in self.vms[name]["props"]]
 
     async def call(self, method, arg, dest, payload):
         vm = self.vms.get(dest)
@@ -155,13 +156,16 @@ class Qubesd:
         if method == "admin.vm.property.GetAll":
             return "".join(f"{p} {self.answer_property(dest, p)}\n" for p in self.properties(dest))
         if method == "admin.vm.property.Set":
-            if arg not in DEFAULTS:
+            if arg not in self.defaults:
                 raise Fault("cannot be set: " + arg)
             if arg == "kernel" and text not in self.kernels():
                 raise Fault("no such kernel: " + text)
             if arg == "template_for_dispvms" and text == "False" and any(v["props"].get("template") == dest for v in self.vms.values()):
                 raise Fault("has disposables: " + dest)
             vm["props"][arg] = text
+            return ""
+        if method == "admin.vm.property.Reset":
+            vm["props"].pop(arg, None)
             return ""
         if method in ("admin.vm.feature.Get", "admin.vm.feature.CheckWithTemplate"):
             if arg not in vm["features"]:

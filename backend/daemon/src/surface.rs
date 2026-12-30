@@ -19,11 +19,7 @@ pub struct Surface {
     len: usize,
     width: u32,
     height: u32,
-    _dev: File,
 }
-
-// The mapping belongs to this value alone and is only passed to the kernel.
-unsafe impl Send for Surface {}
 
 #[repr(C)]
 struct MapGrantRef {
@@ -37,46 +33,45 @@ pub fn pages(width: u32, height: u32) -> usize {
     (width as usize * height as usize * 4).div_ceil(4096)
 }
 
+/// Asks for what domain `domid` granted: a file and where in it those pages are.
+/// This is the only step that needs a right in the qube.
+pub fn granted(domid: u32, refs: &[u32], width: u32, height: u32) -> Result<(File, u64)> {
+    if refs.len() != pages(width, height) {
+        return Err(Error::new(ErrorKind::InvalidData, "wrong number of grant references"));
+    }
+    let dev = OpenOptions::new().read(true).write(true).open("/dev/xen/gntdev")?;
+    // struct ioctl_gntdev_map_grant_ref with its variable-length tail
+    let head = std::mem::size_of::<MapGrantRef>() / 8;
+    let mut arg = vec![0u64; head + refs.len()];
+    for (slot, r) in arg[head..].iter_mut().zip(refs) {
+        *slot = u64::from(*r) << 32 | u64::from(domid);
+    }
+    let req = arg.as_mut_ptr().cast::<MapGrantRef>();
+    unsafe {
+        (*req).count = refs.len() as u32;
+        if libc::ioctl(dev.as_raw_fd(), IOCTL_GNTDEV_MAP_GRANT_REF as _, req) != 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok((dev, (*req).index))
+    }
+}
+
+/// For tests without Xen: `DIR/<domid>` stands for the granted pages.
+pub fn pretended(dir: &Path, domid: u32, refs: &[u32], width: u32, height: u32) -> Result<(File, u64)> {
+    if refs.len() != pages(width, height) {
+        return Err(Error::new(ErrorKind::InvalidData, "wrong number of grant references"));
+    }
+    Ok((OpenOptions::new().read(true).write(true).open(dir.join(domid.to_string()))?, 0))
+}
+
 impl Surface {
-    fn mmap(dev: File, offset: u64, width: u32, height: u32) -> Result<Surface> {
+    pub fn map(file: File, offset: u64, width: u32, height: u32) -> Result<Surface> {
         let len = pages(width, height) * 4096;
-        let base = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, dev.as_raw_fd(), offset as libc::off_t) };
+        let base = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, file.as_raw_fd(), offset as libc::off_t) };
         if base == libc::MAP_FAILED {
             return Err(Error::last_os_error());
         }
-        Ok(Surface { base: base.cast(), len, width, height, _dev: dev })
-    }
-
-    /// Maps what domain `domid` granted.
-    pub fn from_grants(domid: u32, refs: &[u32], width: u32, height: u32) -> Result<Surface> {
-        if refs.len() != pages(width, height) {
-            return Err(Error::new(ErrorKind::InvalidData, "wrong number of grant references"));
-        }
-        let dev = OpenOptions::new().read(true).write(true).open("/dev/xen/gntdev")?;
-        // struct ioctl_gntdev_map_grant_ref with its variable-length tail
-        let head = std::mem::size_of::<MapGrantRef>() / 8;
-        let mut arg = vec![0u64; head + refs.len()];
-        for (slot, r) in arg[head..].iter_mut().zip(refs) {
-            *slot = u64::from(*r) << 32 | u64::from(domid);
-        }
-        let req = arg.as_mut_ptr().cast::<MapGrantRef>();
-        let offset = unsafe {
-            (*req).count = refs.len() as u32;
-            if libc::ioctl(dev.as_raw_fd(), IOCTL_GNTDEV_MAP_GRANT_REF as _, req) != 0 {
-                return Err(Error::last_os_error());
-            }
-            (*req).index
-        };
-        Surface::mmap(dev, offset, width, height)
-    }
-
-    /// For tests without Xen: `DIR/<domid>` stands for the granted pages.
-    pub fn from_file(dir: &Path, domid: u32, refs: &[u32], width: u32, height: u32) -> Result<Surface> {
-        if refs.len() != pages(width, height) {
-            return Err(Error::new(ErrorKind::InvalidData, "wrong number of grant references"));
-        }
-        let f = OpenOptions::new().read(true).write(true).open(dir.join(domid.to_string()))?;
-        Surface::mmap(f, 0, width, height)
+        Ok(Surface { base: base.cast(), len, width, height })
     }
 
     /// Copies one rectangle, already clipped to the picture.
@@ -131,8 +126,9 @@ mod tests {
         let fb = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(dir.join("fb")).unwrap();
         fb.write_all_at(&px, FB_HEADER).unwrap();
         let refs = vec![0; pages(w, h)];
-        assert!(Surface::from_file(&dir, 7, &refs[1..], w, h).is_err());
-        let s = Surface::from_file(&dir, 7, &refs, w, h).unwrap();
+        assert!(pretended(&dir, 7, &refs[1..], w, h).is_err());
+        let (f, at) = pretended(&dir, 7, &refs, w, h).unwrap();
+        let s = Surface::map(f, at, w, h).unwrap();
         s.copy(&fb, (3, 5, 10, 7)).unwrap();
         let got = std::fs::read(dir.join("7")).unwrap();
         for i in 0..w * h {

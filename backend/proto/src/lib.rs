@@ -31,14 +31,24 @@ pub const READY: u32 = 0x2001;
 /// layout as in qubesdb ("us++", may be empty). Sent again when dom0's GUI
 /// daemon comes back or the layout changes.
 pub const ACTIVATE: u32 = 0x2002;
+/// proxy -> bridge -> session, before the first ACTIVATE: the browser shall
+/// start at its security level Safer
+pub const SAFER: u32 = 0x2003;
+/// session -> bridge: the user wants a new identity, and nothing in here is
+/// needed any more: another session shall take the place of this one
+pub const RENEW: u32 = 0x2004;
 /// bridge -> proxy: protocol version, width and height of the picture
 pub const HELLO: u32 = 0x3001;
 /// proxy -> bridge: own domain id, then one grant reference per page of a
 /// width x height picture, 4 bytes per pixel, rows without gaps
 pub const GRANTS: u32 = 0x3002;
-/// bridge -> proxy: there are as many browsers as there may be; the
-/// connection ends
+/// bridge -> proxy: there is no browser, and why; the connection ends
 pub const BUSY: u32 = 0x3003;
+/// as many as there may be, or no memory for another
+pub const BUSY_FULL: u32 = 0;
+/// One has broken out of its sandbox, or tried to. There are new ones when
+/// all are closed.
+pub const BUSY_ALARM: u32 = 1;
 
 // Files. Each direction has at most one transfer at a time, whose content the
 // bridge and the proxy pass on without a look: it is what Qubes' own
@@ -65,7 +75,7 @@ pub const OUT_ACK: u32 = 0x4013;
 /// proxy -> session: a part of the answer; empty: the transfer is over
 pub const OUT_REPLY: u32 = 0x4014;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const HDR: usize = 12;
 /// what qubes-guid 4.3 takes at most from a protocol 1.8 agent
 pub const MAX_CLIPBOARD: usize = 256_000;
@@ -113,7 +123,7 @@ fn allowed(link: Link, ty: u32) -> Option<Len> {
             CURSOR => Some(Exact(4)),
             WINDOW_FLAGS => Some(Exact(8)),
             CLIPBOARD_DATA => Some(Max(MAX_CLIPBOARD)),
-            READY | OUT_BEGIN => Some(Exact(0)),
+            READY | RENEW | OUT_BEGIN => Some(Exact(0)),
             IN_ACK => Some(Exact(4)),
             IN_REPLY => Some(Max(MAX_FILE_REPLY)),
             OUT_DATA => Some(Max(MAX_FILE_DATA)),
@@ -121,11 +131,13 @@ fn allowed(link: Link, ty: u32) -> Option<Len> {
         },
         Link::BridgeToSession => match ty {
             ACTIVATE => Some(Max(MAX_LAYOUT)),
+            SAFER => Some(Exact(0)),
             _ => input,
         },
         Link::ProxyToBridge => match ty {
             GRANTS => Some(Max(4 + 4 * MAX_REFS)),
             ACTIVATE => Some(Max(MAX_LAYOUT)),
+            SAFER => Some(Exact(0)),
             _ => input,
         },
     }
@@ -182,6 +194,10 @@ impl Decoder {
             self.pos = 0;
         }
         self.buf.extend_from_slice(data);
+    }
+    /// What has come and is not a whole message yet.
+    pub fn rest(&self) -> &[u8] {
+        &self.buf[self.pos..]
     }
     pub fn pop(&mut self) -> Result<Option<Msg>, BadMessage> {
         let b = &self.buf[self.pos..];

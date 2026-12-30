@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds gvpool into $GVP_BUILD and packs dist/gvpool-backend.tar.gz (for the
 # template) and dist/gvpool-dom0.tar.gz.
-#   sudo ./build.sh [STEP...]      backend proxy gvisor root dist   [all]
+#   sudo ./build.sh [STEP...]      backend proxy kernel gvisor root dist   [all]
 #   ./build.sh lock                newer libraries for the proxy: first put new
 #                                  commits into OPAM_REPO and OVERLAYS below
 #
@@ -10,8 +10,14 @@
 # With TOR_KERNEL=FILE, qubes-mirage-tor's qubes-tor.xen (it must have
 # qtb.SocksMux), the bundle for dom0 can bring a tor qube of its own.
 #
-# It also needs Debian or Ubuntu with: rustup, opam >= 2.3, build-essential, erofs in the
-# kernel, zstd (for gVisor's archive), xvfb, x11-xkb-utils, xkb-data. Root is for mounting the image.
+# URGENT=1 marks a release that closes a hole which is in use already: dom0
+# then takes the old one out of use after three days. RELEASE_KEY=FILE signs it
+# (openssl genpkey -algorithm ed25519); see dom0/gvpool-update.
+#
+# GVISOR=release takes gVisor's own programs as they are, without the patch.
+#
+# It also needs Debian or Ubuntu with: rustup, opam >= 2.3, build-essential, erofs-utils,
+# zstd (for gVisor's archive), clang, lld, llvm, flex, bison, bc, lz4, libelf-dev (kernel), go >= 1.21 (gVisor), xvfb, x11-xkb-utils, xkb-data. Root is for mounting the image.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 B=${GVP_BUILD:-$HOME/.cache/gvpool-build}
@@ -21,9 +27,18 @@ mkdir -p "$B"
 GVISOR_URL=https://storage.googleapis.com/gvisor/releases/release/20261226.0/x86_64/gvisor.tar.zstd
 GVISOR_SHA512=e6dac9fa577727c787cdbc8bfa720e186acd1e2a3f5c7772bacff555d5b92c1ebda102de45f68f252341e80b04f6086ae5a8ec2a8d5da84763628f833738850c
 
+# The same gVisor, some days newer, from its Go module, for the two programs
+# that gvpool builds itself with backend/gvisor/*.patch. Go checks its libraries.
+GVISOR_GO=v0.0.0-20261230075105-b7ef2534a0ae
+GVISOR_GO_SUM=h1:pbLan5+uNkJHhQzLWM8v84uG2ciE4DOvZE6Hur2NcLA=
+GO_VERSION=go1.27.5
+
 OPAM_REPO=git+https://github.com/ocaml/opam-repository.git#f948af8079f381218a75ceaafcf9dc62dbd87889
 OVERLAYS=https://github.com/dune-universe/opam-overlays.git#393c219a4234da1b575581baf8bfa7b87869086a
 OCAML=5.5.2
+
+LINUX=6.18.71
+LINUX_SHA256=d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536
 
 step_backend() {
     local target=x86_64-unknown-linux-musl
@@ -83,12 +98,56 @@ step_proxy() {
     cp "$w/dist/gvp-proxy.xen" "$B/gvp-proxy.xen"
 }
 
+# The backend's own kernel, with its first program in it; for clang, lld and
+# llvm (or CLANG=-19 and the like), and what else a kernel needs.
+step_kernel() {
+    local o=$B/kernel src=$B/linux-$LINUX f=${LINUX_TARBALL:-$B/linux-$LINUX.tar.xz} line sym make
+    [ -e "$f" ] || curl -fsS -o "$f" "https://cdn.kernel.org/pub/linux/kernel/v${LINUX%%.*}.x/linux-$LINUX.tar.xz"
+    echo "$LINUX_SHA256  $f" | sha256sum -c --quiet
+    [ -e "$src/Makefile" ] || { mkdir -p "$src"; tar -C "$src" --strip-components=1 -xf "$f"; }
+    mkdir -p "$o"
+    make=(make -C "$src" O="$o" ARCH=x86_64 LLVM="${CLANG:-1}" RUSTC=unused BINDGEN=unused PAHOLE=unused
+        KBUILD_BUILD_USER=gvpool KBUILD_BUILD_HOST=gvpool KBUILD_BUILD_TIMESTAMP=2026-01-01)
+    install -m 0755 "$B/cargo/x86_64-unknown-linux-musl/release/gvp-boot" "$o/first"
+    printf '%s\n' "dir /dev 0755 0 0" "nod /dev/console 0600 0 0 c 5 1" "file /init $o/first 0755 0 0" > "$o/first.list"
+    { grep -v '^##' "$HERE/kernel/config"; echo "CONFIG_INITRAMFS_SOURCE=\"$o/first.list\""; } > "$o/wanted"
+    "${make[@]}" -s KCONFIG_ALLCONFIG="$o/wanted" allnoconfig
+    # what does not hold: a name that is gone, or something else that is missing
+    line=$(grep -E '^(CONFIG_|# CONFIG_.* is not set)' "$o/wanted" | while read -r line; do
+        sym=$(grep -o 'CONFIG_[A-Z0-9_a-z]*' <<< "$line" | head -n 1)
+        case $line in
+            '#'*) ! grep -q "^$sym=" "$o/.config" || echo "$sym is on" ;;
+            *) grep -qxF -- "$line" "$o/.config" || echo "$line is not" ;;
+        esac
+    done)
+    [ -z "$line" ] || { echo "kernel/config: $line" >&2; return 1; }
+    [ -z "${CONFIG_ONLY:-}" ] || return 0
+    "${make[@]}" -s -j"$(nproc)" vmlinux
+    "llvm-objcopy${CLANG:-}" --strip-all "$o/vmlinux" "$B/vmlinuz"
+    readelf -nW "$B/vmlinuz" | grep -q Xen || { echo "the kernel lacks the entry that Xen starts" >&2; return 1; }
+}
+
 step_gvisor() {
     [ -e "$B/gvisor.tar.zstd" ] || curl -fsS -o "$B/gvisor.tar.zstd" "$GVISOR_URL"
     echo "$GVISOR_SHA512  $B/gvisor.tar.zstd" | sha512sum -c --quiet
     rm -rf "$B/gvisor"
     mkdir "$B/gvisor"
     tar --zstd -C "$B/gvisor" -xf "$B/gvisor.tar.zstd"
+    # for checkpoints, networks and statistics, which gvpool has not
+    rm "$B"/gvisor/gvisor-bin/{checkpointgofer,runsc-netgofer,runsc-metric-server}
+    [ "${GVISOR:-own}" = own ] || return 0
+    local m src=$B/gvisor-src v=gvisor.dev/gvisor/runsc/version.version p
+    export GOTOOLCHAIN=$GO_VERSION GOFLAGS=-trimpath CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+    m=$(cd / && go mod download -json "gvisor.dev/gvisor@$GVISOR_GO")
+    grep -qF "\"Sum\": \"$GVISOR_GO_SUM\"" <<< "$m" || { echo "gVisor's module is not the one that is meant" >&2; return 1; }
+    [ ! -e "$src" ] || rm -rf "$src"
+    cp -r --no-preserve=mode "$(sed -n 's/.*"Dir": "\(.*\)".*/\1/p' <<< "$m")" "$src"
+    for p in "$HERE"/backend/gvisor/*.patch; do patch -s -p1 -d "$src" < "$p"; done
+    (
+        cd "$src"
+        go build -ldflags "-s -w -X $v=$GVISOR_GO-gvpool" -o "$B/gvisor/runsc" ./runsc
+        go build -ldflags "-s -w -X $v=$GVISOR_GO-gvpool" -o "$B/gvisor/gvisor-bin/gvisor_sentry" ./runsc/cmd/sentry
+    )
 }
 
 # What a session has besides the browser: an X server with its libraries, in
@@ -97,7 +156,7 @@ step_gvisor() {
 step_root() {
     local l=$B/layer m=$B/image f lib
     rm -rf "${l:?}"
-    mkdir -p "$l"/gvp/{bin,lib,fb} "$l/run"
+    mkdir -p "$l"/gvp/{bin,lib} "$l/run"
     for f in Xvfb xkbcomp setxkbmap; do
         install -m 0755 "$(command -v "$f")" "$l/gvp/bin/"
         ldd "$l/gvp/bin/$f" | grep -o '/[^ ]*' | while read -r lib; do cp -L "$lib" "$l/gvp/lib/"; done
@@ -109,28 +168,41 @@ step_root() {
     trap 'umount "$B/image"' EXIT
     cp -a "$m/home/user" "$l/gvp/private/home"
     cp -a "$m/opt/tor-browser/Browser/TorBrowser/Data" "$l/gvp/private/data"
+    sed -n 's/^.*"version" *: *"\([0-9][0-9a-z.]*\)".*$/\1/p' "$m/opt/tor-browser/Browser/tbb_version.json" > "$B/browser-version"
     umount "$m"
     trap - EXIT
+    [ -s "$B/browser-version" ] || { echo "$QTB_IMAGE: the browser does not tell its version" >&2; return 1; }
+    # The home page searches through the search engine's .onion site, which
+    # its button Onionize changes; and no compiler for scripts in the process
+    # that has the browser's own rights.
+    f=$l/gvp/private/data/Browser/profile.default/prefs.js
+    [ -s "$f" ] || { echo "$QTB_IMAGE: the browser has no profile at the place for its settings" >&2; return 1; }
+    printf 'user_pref("%s", true);\n' torbrowser.homepage.search.onionize javascript.options.main_process_disable_jit >> "$f"
     chown -R 0:0 "$l/gvp/private"
     chmod -R u=rwX,go=rX "$l/gvp/private"
+    # one file, which gVisor reads itself; it cannot read a compressed one
+    mkdir -p "$B/root"
+    mount -o loop,ro "$QTB_IMAGE" "$m"
+    trap 'umount "$B/root" "$B/image" 2>/dev/null || true' EXIT
+    mount -t overlay overlay -o "ro,lowerdir=$l:$m" "$B/root"
+    rm -f "$B/root.erofs"
+    mkfs.erofs --quiet "$B/root.erofs" "$B/root"
+    umount "$B/root" "$m"
+    trap - EXIT
 }
 
 step_dist() {
     local d=$B/dist w=$B/bundle n=gvpool-backend
     rm -rf "${w:?}"
-    mkdir -p "$d" "$w/$n/lib/root" "$w/image" "$w/dom0/vm-kernels/gvp-proxy"
+    mkdir -p "$d" "$w/$n/lib" "$w/dom0/vm-kernels/gvp-proxy"
 
     install -m 0755 "$HERE/backend/install.sh" "$w/$n/"
-    install -m 0644 "$HERE/backend/qubes/gvpool.service" "$HERE/backend/qubes/gvpool-clock.timer" "$HERE/backend/qubes/tor-browser.desktop" "$HERE/backend/qubes/fata-morgana.svg" "$w/$n/"
+    install -m 0644 "$HERE/backend/qubes/gvpool.service" "$HERE/backend/qubes/gvpool-clock.timer" "$HERE/backend/qubes/"tor-browser{,-safer}.desktop "$HERE/backend/qubes/fata-morgana.svg" "$w/$n/"
     cp -r "$HERE/backend/qubes/rpc-config" "$w/$n/"
     install -m 0755 "$HERE/backend/qubes/gvpool-start" "$B/cargo/x86_64-unknown-linux-musl/release/gvpoold" "$B/gvisor/runsc" "$w/$n/lib/"
     cp -r "$B/gvisor/gvisor-bin" "$w/$n/lib/"
-    mount -o loop,ro "$QTB_IMAGE" "$w/image"
-    trap 'umount "$w/$n/lib/root" "$w/image" 2>/dev/null || true' EXIT
-    mount -t overlay overlay -o "ro,lowerdir=$B/layer:$w/image" "$w/$n/lib/root"
+    install -m 0644 "$B/root.erofs" "$w/$n/lib/"
     tar -C "$w" --numeric-owner -cf - "$n" | gzip > "$d/gvpool-backend.tar.gz"
-    umount "$w/$n/lib/root" "$w/image"
-    trap - EXIT
 
     install -m 0644 "$B/gvp-proxy.xen" "$w/dom0/vm-kernels/gvp-proxy/vmlinuz"
     if [ -n "${TOR_KERNEL:-}" ]; then
@@ -140,14 +212,29 @@ step_dist() {
             { echo "$TOR_KERNEL: this image cannot open onion sites; build it from main of qubes-mirage-tor" >&2; return 1; }
         install -D -m 0644 "$TOR_KERNEL" "$w/dom0/vm-kernels/gvp-tor/vmlinuz"
     fi
+    if [ -e "$B/vmlinuz" ]; then
+        install -D -m 0644 "$B/vmlinuz" "$w/dom0/vm-kernels/gvp-backend/vmlinuz"
+        echo "$LINUX" > "$w/dom0/vm-kernels/gvp-backend/version"
+        # Qubes puts the qube's own options right behind the first ones
+        echo "root=/dev/mapper/dmroot ro console=hvc0 quiet clocksource=tsc swiotlb=noforce xen_privcmd.unrestricted xen_gntalloc.limit=1073741824 page_alloc.shuffle=1 " > "$w/dom0/vm-kernels/gvp-backend/default-kernelopts-common.txt"
+        echo > "$w/dom0/vm-kernels/gvp-backend/default-kernelopts-nopci.txt"
+    fi
     cp "$HERE"/dom0/* "$w/dom0/"
+    printf 'fata-morgana 1\nnumber %s\nbrowser %s\nbuilt %s\nurgent %s\n' "$(date -u +%Y%m%d%H)" "$(cat "$B/browser-version")" "$(date -u +%F)" "${URGENT:-0}" > "$w/dom0/RELEASE"
     # shellcheck disable=SC2094
     (cd "$w/dom0" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
     tar -C "$w" --owner=0 --group=0 --transform 's,^dom0,gvpool-dom0,' -czf "$d/gvpool-dom0.tar.gz" dom0
     (cd "$d" && sha256sum gvpool-*.tar.* | tee SHA256SUMS)
+    # what dom0's gvpool-update reads
+    {
+        cat "$w/dom0/RELEASE"
+        for n in dom0 backend; do echo "$n $(sha256sum < "$d/gvpool-$n.tar.gz" | cut -d' ' -f1) $(stat -c %s "$d/gvpool-$n.tar.gz")"; done
+    } > "$d/release.txt"
+    rm -f "$d/release.txt.sig"
+    [ -z "${RELEASE_KEY:-}" ] || openssl pkeyutl -sign -rawin -inkey "$RELEASE_KEY" -in "$d/release.txt" -out "$d/release.txt.sig"
 }
 
-ALL=(backend proxy gvisor root dist)
+ALL=(backend proxy kernel gvisor root dist)
 [ $# -gt 0 ] || set -- "${ALL[@]}"
 for s in "$@"; do
     [[ " ${ALL[*]} lock " == *" $s "* ]] || { sed -n '2,12s/^# \{0,1\}//p' "$0" >&2; exit 2; }

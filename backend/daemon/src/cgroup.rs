@@ -86,6 +86,12 @@ impl Group {
         put(dir, "memory.high", "max")
     }
 
+    /// How many processes of the group its memory limit, or the qube's, has ended.
+    pub fn oom_kills(&self) -> u64 {
+        let text = fs::read_to_string(self.dir.join("memory.events")).unwrap_or_default();
+        text.lines().find_map(|l| l.strip_prefix("oom_kill ")?.parse().ok()).unwrap_or(0)
+    }
+
     /// CPU time used so far, microseconds
     pub fn cpu(&self) -> Result<u64> {
         let s = fs::read_to_string(self.dir.join("cpu.stat"))?;

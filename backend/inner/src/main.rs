@@ -28,6 +28,9 @@ use wm::{Res, Wm};
 
 const BRIDGE: RawFd = 3;
 const TOR: RawFd = 4;
+/// What the X server draws into; the outside has it, too.
+const FRAME_BUFFER: RawFd = 5;
+const FB_DIR: &str = "/run/qtb/fb";
 const DISPLAY: &str = ":0";
 const GATE: &str = "/run/qtb/activated";
 const SOCKS: &str = "/run/qtb/socks/socks.sock";
@@ -41,6 +44,21 @@ const STATE: &str = "GVP_TOR_STATE";
 /// So long without one is worth a message.
 const PATIENCE: Duration = Duration::from_millis(1500);
 const NO_TOR: &str = "Waiting for the tor qube";
+const STARTING_SAFER: &str = "Starting at the security level Safer";
+
+const PREFS: &str = "/opt/tor-browser/Browser/TorBrowser/Data/Browser/profile.default/prefs.js";
+const SLIDER: &str = "browser.security_level.security_slider";
+const CUSTOM: &str = "browser.security_level.security_custom";
+const STANDARD: &str = "4";
+const SAFER: &str = "2";
+/// What Tor Browser's SecurityLevel.sys.mjs writes for its level Safer. If
+/// this were not all of it, the browser would call the level "Custom".
+const SAFER_SETTINGS: [(&str, &str); 11] = [
+    (SLIDER, SAFER), ("browser.security_level.noscript_inited", "false"),
+    ("javascript.options.ion", "false"), ("javascript.options.baselinejit", "false"), ("javascript.options.native_regexp", "false"),
+    ("javascript.options.asmjs", "false"), ("javascript.options.wasm", "true"), ("mathml.disabled", "true"), ("svg.disabled", "false"),
+    ("gfx.font_rendering.graphite.enabled", "false"), ("gfx.font_rendering.opentype_svg.enabled", "false"),
+];
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -56,13 +74,16 @@ fn main() {
 }
 
 fn start_x(size: &str) -> Res<libc::pid_t> {
+    // It takes a directory, and writes a file with this name there.
+    std::fs::create_dir_all(FB_DIR)?;
+    std::os::unix::fs::symlink(format!("/proc/self/fd/{FRAME_BUFFER}"), format!("{FB_DIR}/Xvfb_screen0"))?;
     let (r, w) = sys::pipe()?;
     let fd = w.as_raw_fd().to_string();
     let argv = [
-        "/gvp/lib/ld-linux-x86-64.so.2", "--library-path", "/gvp/lib", "/gvp/bin/Xvfb", DISPLAY, "-screen", "0", size, "-fbdir", "/gvp/fb",
+        "/gvp/lib/ld-linux-x86-64.so.2", "--library-path", "/gvp/lib", "/gvp/bin/Xvfb", DISPLAY, "-screen", "0", size, "-fbdir", FB_DIR,
         "-noreset", "-nolisten", "tcp", "-ac", "-s", "0", "-displayfd", &fd,
     ];
-    let pid = sys::spawn(&argv, &["PATH=/usr/bin:/bin".into(), "HOME=/tmp".into()], "/", &[w.as_raw_fd()])?;
+    let pid = sys::spawn(&argv, &["PATH=/usr/bin:/bin".into(), "HOME=/tmp".into()], "/", &[w.as_raw_fd(), FRAME_BUFFER])?;
     drop(w);
     // It writes number and line end separately, and gives up if it cannot.
     let mut said = String::new();
@@ -111,6 +132,48 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The last value of a setting in the browser's file, as it is written there.
+fn setting<'a>(prefs: &'a str, name: &str) -> Option<&'a str> {
+    let start = format!("user_pref(\"{name}\", ");
+    prefs.lines().rev().find_map(|l| l.strip_prefix(start.as_str())?.strip_suffix(");"))
+}
+
+/// A session waits with a browser at the level Standard. That one has not
+/// been used; it goes, with all it wrote, and one at Safer takes its place.
+fn restart_safer(wm: &mut Wm, copies: &[(&str, &str)], own: &[libc::pid_t], control: bool) -> Res<libc::pid_t> {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let old: Vec<_> = sys::processes().into_iter().filter(|p| !own.contains(p) && !is_relay(*p)).collect();
+        for p in &old {
+            unsafe { libc::kill(*p, libc::SIGKILL) };
+        }
+        if sys::reap().iter().any(|(p, _)| own.contains(p)) {
+            return Err("the X server or qtb-socks ended".into());
+        }
+        wm.events()?;
+        if old.is_empty() && !wm.has_windows() {
+            break;
+        }
+        if Instant::now() > end {
+            return Err("the waiting browser does not end".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for (from, to) in copies {
+        for e in std::fs::read_dir(to)? {
+            let e = e?;
+            if e.file_type()?.is_dir() { std::fs::remove_dir_all(e.path())? } else { std::fs::remove_file(e.path())? }
+        }
+        copy_tree(from.as_ref(), to.as_ref())?;
+    }
+    // the last line for a setting counts
+    let mut prefs = std::fs::OpenOptions::new().append(true).open(PREFS).map_err(|e| format!("{PREFS}: {e}"))?;
+    for (name, value) in SAFER_SETTINGS {
+        writeln!(prefs, "user_pref(\"{name}\", {value});")?;
+    }
+    start_browser(control)
+}
+
 /// Qubes gives the layout as "layout+variant+options".
 fn set_layout(layout: &[u8]) -> Res<()> {
     let ok = |b: &u8| b.is_ascii_alphanumeric() || b"+-_,:()".contains(b);
@@ -136,7 +199,7 @@ fn set_layout(layout: &[u8]) -> Res<()> {
 fn session(args: &[String]) -> Res<()> {
     let size = args.get(1).ok_or("usage: gvp-inner WIDTHxHEIGHTx24 [TEMPLATE:DIRECTORY...]")?;
     let copies = args[2..].iter().map(|a| a.split_once(':').ok_or("not TEMPLATE:DIRECTORY")).collect::<Result<Vec<_>, _>>()?;
-    for fd in [BRIDGE, TOR] {
+    for fd in [BRIDGE, TOR, FRAME_BUFFER] {
         sys::set_cloexec(fd, true)?;
     }
     sys::set_nonblocking(BRIDGE)?;
@@ -164,6 +227,9 @@ fn session(args: &[String]) -> Res<()> {
     let mut without_tor: Option<Instant> = None;
     let (mut tor_up, mut handed_out) = (false, false);
     let control = std::env::var_os(CONTROL_WANTED).is_some();
+    let (identity, identity_in) = sys::pipe()?;
+    sys::set_nonblocking(identity.as_raw_fd())?;
+    let mut identity = std::fs::File::from(identity);
     let (active, wait) = mpsc::channel();
     if control {
         let listener = UnixListener::bind(CONTROL)?;
@@ -171,11 +237,13 @@ fn session(args: &[String]) -> Res<()> {
             // The browser asks for its circuits as soon as it starts, and
             // only paints until then. It waits in the queue of the listener.
             if wait.recv().is_ok() {
-                listener.incoming().flatten().for_each(|c| drop(std::thread::spawn(move || sys::control(c, SOCKS))));
+                let told = identity_in.as_raw_fd();
+                listener.incoming().flatten().for_each(|c| drop(std::thread::spawn(move || sys::control(c, SOCKS, told))));
             }
         });
     }
-    let browser = start_browser(control)?;
+    let mut browser = start_browser(control)?;
+    let (mut level, mut starting) = (STANDARD, false);
     let own_children = [std::process::id() as i32, x, socks];
 
     let mut files = Files::new();
@@ -209,7 +277,7 @@ fn session(args: &[String]) -> Res<()> {
         let want = libc::POLLIN | if out.is_empty() { 0 } else { libc::POLLOUT };
         let mut fds = [
             sys::pollfd(BRIDGE, want), sys::pollfd(wm.fd(), libc::POLLIN), sys::pollfd(signals.as_raw_fd(), libc::POLLIN),
-            sys::pollfd(state.as_raw_fd(), libc::POLLIN),
+            sys::pollfd(state.as_raw_fd(), libc::POLLIN), sys::pollfd(if control { identity.as_raw_fd() } else { -1 }, libc::POLLIN),
         ];
         let patience = without_tor.map(|t| PATIENCE.saturating_sub(t.elapsed()));
         let patience = patience.into_iter().chain(handed_out.then_some(Downloads::EVERY)).min();
@@ -230,7 +298,12 @@ fn session(args: &[String]) -> Res<()> {
                 Err(e) => return Err(format!("bridge: {e}").into()),
             }
             while let Some(m) = input.pop().map_err(|e| format!("bad message {e:?}"))? {
-                if m.ty == proto::ACTIVATE {
+                if m.ty == proto::SAFER {
+                    if !handed_out && level != SAFER {
+                        browser = restart_safer(&mut wm, &copies, &own_children, control)?;
+                        (level, starting) = (SAFER, true);
+                    }
+                } else if m.ty == proto::ACTIVATE {
                     activate(&mut wm, &m)?;
                     let _ = active.send(());
                     handed_out = true;
@@ -239,12 +312,28 @@ fn session(args: &[String]) -> Res<()> {
                 }
             }
         }
-        if tor_up || !handed_out {
+        if starting && wm.has_windows() {
+            starting = false;
+            wm.set_note(None)?;
+        }
+        if starting {
+            wm.set_note(Some(STARTING_SAFER))?;
+        } else if tor_up || !handed_out {
             without_tor = None;
             wm.set_note(None)?;
         } else if wm.note.is_none() && without_tor.get_or_insert_with(Instant::now).elapsed() >= PATIENCE {
             without_tor = None;
             wm.set_note(Some(NO_TOR))?;
+        }
+        if fds[4].revents != 0 && matches!(identity.read(&mut buf), Ok(1..)) {
+            // The browser has cleared itself up already. A new sandbox does
+            // that better, unless it would take something from the user:
+            // files, or a level that was chosen in the browser.
+            let prefs = std::fs::read_to_string(PREFS).unwrap_or_default();
+            let as_begun = setting(&prefs, SLIDER) == Some(level) && setting(&prefs, CUSTOM) != Some("true");
+            if as_begun && files.none() {
+                wm.out.push(Msg::new(proto::RENEW, vec![]));
+            }
         }
         if fds[2].revents != 0 {
             let _ = std::fs::File::from(signals.try_clone()?).read(&mut buf);
@@ -287,6 +376,12 @@ fn size(n: u64) -> String {
 impl Files {
     fn new() -> Files {
         Files { downloads: Downloads::new(files::DOWNLOADS), coming: None, room: files::MAX_IN, going: None }
+    }
+
+    /// Has there never been one, in either direction?
+    fn none(&self) -> bool {
+        let empty = std::fs::read_dir(files::DOWNLOADS).map_or(true, |mut d| d.next().is_none());
+        empty && self.coming.is_none() && self.going.is_none() && self.room == files::MAX_IN
     }
 
     /// Is there something to send right away?
@@ -397,4 +492,17 @@ fn activate(wm: &mut Wm, m: &Msg) -> Res<()> {
         std::fs::write(GATE, b"")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_line_of_a_setting_counts() {
+        let p = "user_pref(\"a\", 4);\nuser_pref(\"ab\", 1);\n// user_pref(\"a\", 9);\nuser_pref(\"a\", 2);\n";
+        assert_eq!(setting(p, "a"), Some("2"));
+        assert_eq!(setting(p, "ab"), Some("1"));
+        assert_eq!(setting(p, "b"), None);
+    }
 }

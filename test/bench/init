@@ -4,7 +4,7 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
-mount -t devtmpfs devtmpfs /dev 2>/dev/null
+[ -c /dev/null ] || mount -t devtmpfs devtmpfs /dev
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /dev/shm
@@ -23,9 +23,19 @@ mkdir /sys/fs/cgroup/gvpool
 (
     # what systemd does for a unit with Delegate=yes
     echo "+cpu +memory +pids" > /sys/fs/cgroup/cgroup.subtree_control
-    echo 0 > /sys/fs/cgroup/gvpool/cgroup.procs
-    echo -900 > /proc/self/oom_score_adj    # OOMScoreAdjust
-    exec /usr/lib/gvpool/gvpool-start --recycle '/usr/bin/poweroff -f' ${gvp_reserve:+--reserve-mib "$gvp_reserve"} --start-timeout 900
+    chown 61977 /run/gvpool /sys/fs/cgroup/gvpool /sys/fs/cgroup/gvpool/cgroup.procs /sys/fs/cgroup/gvpool/cgroup.subtree_control
+    chmod 0711 /run/gvpool
+    # what Qubes' udev rules do
+    chgrp qubes /dev/xen/*; chmod 0660 /dev/xen/*
+    (
+        echo 0 > /sys/fs/cgroup/gvpool/cgroup.procs
+        echo -900 > /proc/self/oom_score_adj    # OOMScoreAdjust
+        # User, SupplementaryGroups and the capabilities
+        rights=-all,+setuid,+setgid,+kill
+        exec /usr/sbin/setpriv --reuid=61977 --regid=61977 --groups=98 --inh-caps=$rights --ambient-caps=$rights --bounding-set=$rights --no-new-privs \
+            /usr/lib/gvpool/gvpool-start ${gvp_reserve:+--reserve-mib "$gvp_reserve"} --start-timeout 900
+    )
+    [ $? != 75 ] || poweroff -f
 ) 2>&1 | while IFS= read -r line; do
     # whole lines: qrexec-agent writes to the same console, the tests read it
     printf '%s\n' "$line"

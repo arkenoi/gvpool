@@ -5,6 +5,7 @@
 # WAITING_MIB, GVP_GROWN (size once a window is open,
 # GVP_GROW_AFTER seconds later), GVP_RESERVE (gvpoold's
 # --reserve-mib) and GVP_FILL (MiB taken, as by the system of a real template).
+# OWN_KERNEL=1 starts the kernel of build.sh, with disks as Qubes has them (mk-disk.sh).
 # GVP_OPEN_ONLY=1 ends it when the window is there, to compare how long that takes.
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
@@ -13,7 +14,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --scenario) SCENARIO="$2"; shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
-        *) sed -n '2,8s/^# //p' "$0"; exit 2 ;;
+        *) sed -n '2,9s/^# //p' "$0"; exit 2 ;;
     esac
 done
 : "${GVP_SCREEN:=1920x1080}" "${GVP_MEM:=4000}" "${GVP_PROXY_MEM:=64}" "${GVP_READY:=1500}"
@@ -26,14 +27,19 @@ fi
 for f in "$GVPOOLD" "$RUNSC_DIR/runsc" "$HERE/init" "$TOP/backend/qubes/gvpool-start"; do
     [ ! "$f" -nt "$GVP_BUILD/$IMAGE" ] || { echo "$f is newer than $IMAGE: run mk-image.sh" >&2; exit 1; }
 done
+CMDLINE="root=/dev/xvda ro rootfstype=erofs console=hvc0 quiet memhp_default_state=online xen_privcmd.unrestricted ${GVP_RESERVE:+gvp_reserve=$GVP_RESERVE }${GVP_FILL:+gvp_fill=$GVP_FILL }init=/usr/sbin/init"
+if [ -n "${OWN_KERNEL:-}" ]; then
+    IMAGE=${IMAGE%.erofs}.disk BACKEND_KERNEL=$GVP_BUILD/vmlinuz
+    CMDLINE=$(sed -n 's/^ *echo "\(root=[^"]*\) ".*/\1/p' "$TOP/build.sh")
+fi
 LAYERS="$QTB_BUILD/benchgui/img"
 mkdir -p "$OUT"
 printf '%s=%q\n' GVP_SCREEN "$GVP_SCREEN" GVP_PROXY_MEM "$GVP_PROXY_MEM" GVP_READY "$GVP_READY" GVP_WAIT "$GVP_WAIT" \
-    GVP_GROWN "${GVP_GROWN:-}" GVP_OPEN_ONLY "${GVP_OPEN_ONLY:-}" GVP_GROW_AFTER "${GVP_GROW_AFTER:-0}" GVP_SCENARIO "$SCENARIO" > "$OUT/gvp.env"
+    GVP_GROWN "${GVP_GROWN:-}" GVP_OPEN_ONLY "${GVP_OPEN_ONLY:-}" GVP_GROW_AFTER "${GVP_GROW_AFTER:-0}" GVP_SCENARIO "$SCENARIO" GVP_VOLATILE "${OWN_KERNEL:-}" > "$OUT/gvp.env"
 export QEMU_EXTRA="-m $(( GVP_MEM + 2200 ))M ${QEMU_EXTRA:-}"
 rc=0
 "$QTB/test/xen-harness/run.sh" guest --kernel "$BACKEND_KERNEL" --disk "$GVP_BUILD/$IMAGE" \
-    --cmdline "root=/dev/xvda ro rootfstype=erofs console=hvc0 quiet memhp_default_state=online xen_privcmd.unrestricted ${GVP_RESERVE:+gvp_reserve=$GVP_RESERVE }${GVP_FILL:+gvp_fill=$GVP_FILL }init=/usr/sbin/init" --type pvh \
+    --cmdline "$CMDLINE" --type pvh \
     --mem "${START_MEM:-$GVP_MEM}" --vcpus 2 --name gvp-backend \
     --dom0-layer "$LAYERS/dom0-r43.cpio.gz" --dom0-layer "$LAYERS/dom0-gui.cpio.gz" --dom0-layer "$LAYERS/dom0-wm.cpio.gz" \
     --pre "$HERE/pre.sh" --test "$HERE/$TEST" \

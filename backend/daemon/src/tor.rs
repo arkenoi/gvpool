@@ -7,9 +7,11 @@
 //! be taken for a part of the next. Nobody reads the requests before the
 //! handout.
 
+use crate::confine;
 use std::io::{Error, Read, Result};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -28,10 +30,18 @@ fn command(words: &[String], first: bool) -> Command {
     cmd
 }
 
-fn call(words: &[String], first: bool) -> Result<(Child, UnixStream)> {
+/// Runs it as a user of its own in the group that may use Qubes' devices, like
+/// a program that the user of a qube starts.
+fn call(words: &[String], session: u64, group: Option<u32>, first: bool) -> Result<(Child, UnixStream)> {
     let (ours, theirs) = UnixStream::pair()?;
     let theirs = OwnedFd::from(theirs);
-    let child = command(words, first).stdin(Stdio::from(theirs.try_clone()?)).stdout(Stdio::from(theirs)).spawn()?;
+    let mut cmd = command(words, first);
+    cmd.stdin(Stdio::from(theirs.try_clone()?)).stdout(Stdio::from(theirs));
+    if let Some(gid) = group {
+        let uid = confine::id(confine::TOR_CALLS, session);
+        unsafe { cmd.pre_exec(move || if confine::become_user(uid, gid) { Ok(()) } else { Err(Error::last_os_error()) }) };
+    }
+    let child = cmd.spawn()?;
     Ok((child, ours))
 }
 
@@ -43,7 +53,7 @@ fn end(call: &mut Option<Child>) {
 }
 
 /// Serves the session's requests until it is gone, and ends the last call.
-pub fn serve(words: &[String], session: u64, mut desk: UnixStream) {
+pub fn serve(words: &[String], session: u64, group: Option<u32>, mut desk: UnixStream) {
     let (mut now, mut last) = (None, None::<Instant>);
     let mut request = [0; 4];
     while desk.read_exact(&mut request).is_ok() {
@@ -54,7 +64,7 @@ pub fn serve(words: &[String], session: u64, mut desk: UnixStream) {
         if last.is_some_and(|t| gone_within(&desk, PAUSE.saturating_sub(t.elapsed()))) {
             break;
         }
-        let r = call(words, last.is_none()).and_then(|(child, socket)| {
+        let r = call(words, session, group, last.is_none()).and_then(|(child, socket)| {
             now = Some(child);
             give(&desk, request, &socket)
         });
@@ -129,7 +139,7 @@ mod tests {
     fn with(words: &[&str], f: impl FnOnce(UnixStream)) {
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         let (desk, session) = UnixStream::pair().unwrap();
-        let t = std::thread::spawn(move || serve(&words, 1, desk));
+        let t = std::thread::spawn(move || serve(&words, 1, None, desk));
         f(session);
         t.join().unwrap(); // it ends with the session
     }

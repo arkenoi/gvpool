@@ -6,6 +6,7 @@ PYTHONPATH must lead to qubesadmin (qubes-core-admin-client), xcffib, Xlib
 and qrexec (qubes-core-qrexec).
 """
 import copy
+import hashlib
 import os
 import pathlib
 import re
@@ -48,13 +49,14 @@ class InstallTest(unittest.TestCase):
                          f"qubesadmin.Qubes = qubesadmin.app.QubesLocal\n"
                          f"import sys\nfrom qubesadmin.tools import {tool.replace('-', '_')} as tool\nsys.exit(tool.main())\n")
         self.program("sudo", '#!/bin/sh\n[ "$1" != -kn ] || shift\nexec "$@"\n')
+        self.versions()
         self.program("pkill", f'#!/bin/sh\necho "$*" >> {t}/pkill\n')
         self.program("xrandr", "#!/bin/sh\necho 'Screen 0: minimum 320 x 200, current 1920 x 1080, maximum 16384 x 16384'\n")
         # what they do is up to Qubes; here only that they are called
         self.home = t / "home"
         menu = self.home / ".local/share/qubes-appmenus/gvp-template/apps.templates"
         icons = menu.parent / "apps.tempicons"
-        self.program("qvm-sync-appmenus", f"#!/bin/sh\nqvm-check --quiet --running $1 || {{ echo not running >&2; exit 2; }}\necho sync $1 >> {t}/menu\nmkdir -p {menu} {icons}\ntouch {menu}/tor-browser.desktop {icons}/tor-browser.png\n")
+        self.program("qvm-sync-appmenus", f"#!/bin/sh\nqvm-check --quiet --running $1 || {{ echo not running >&2; exit 2; }}\necho sync $1 >> {t}/menu\nmkdir -p {menu} {icons}\ntouch {menu}/tor-browser.desktop {menu}/tor-browser-safer.desktop {icons}/tor-browser.png\n")
         self.program("qvm-appmenus", f"#!/bin/sh\necho $* >> {t}/menu\n")
         self.program("qvm-shutdown", "#!/bin/sh\n")
         self.root = t / "root"
@@ -69,10 +71,15 @@ class InstallTest(unittest.TestCase):
         p.write_text(text, encoding="utf-8")
         p.chmod(0o755)
 
-    def script(self, name, *args, fails=False, answer=""):
+    def versions(self, xen="4.19.6-10.fc41", gui="4.3.21", kernel="6.18.53-1.fc41", installed=1000):
+        self.program("rpm", f"#!/bin/sh\ncase $* in *xen-hypervisor) [ -n '{xen}' ] && echo {xen} {installed} ;; *qubes-gui-daemon) echo {gui} ;; *) exit 1 ;; esac\n")
+        self.q.defaults["kernel"] = ("str", kernel)
+
+    def script(self, name, *args, fails=False, answer="", talks=False):
         r = subprocess.run([self.bundle / name, *args], env=self.env, input=answer, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode != 0, fails, r.stdout + r.stderr)
-        self.assertEqual(fails, bool(r.stderr), r.stderr)
+        if not talks:
+            self.assertEqual(fails, bool(r.stderr), r.stderr)
         return r.stdout + r.stderr
 
     def changes(self):
@@ -107,7 +114,8 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(self.settings("gvp-backend", "memory", "maxmem"), ["1236", "4220"])
         self.assertEqual(backend["features"], {
             "gvpool-managed": "1", "gui": "", "internal": "1", "vm-config.gvp-screen": "1920x1080", "vm-config.gvp-pool": "1",
-            "vm-config.gvp-session-mib": "1200", "vm-config.gvp-sessions": "3", "vm-config.gvp-waiting-mib": "600", "vm-config.gvp-tor-control": "0"})
+            "vm-config.gvp-session-mib": "1200", "vm-config.gvp-sessions": "3", "vm-config.gvp-waiting-mib": "600", "vm-config.gvp-tor-control": "0",
+            "gvpool-options": " ".join(ARGS)})
 
         # the one qube that is in the menu
         self.assertEqual(self.settings("fata-morgana", "template", "template_for_dispvms", "kernel", "kernelopts", "virt_mode", "memory", "maxmem", "vcpus"),
@@ -115,13 +123,13 @@ class InstallTest(unittest.TestCase):
         gui = self.q.vms["fata-morgana"]
         self.assertEqual((gui["class"], gui["tags"]), ("AppVM", ["gvp-proxy"]))
         self.assertEqual({k: gui["features"].get(k) for k in ("gui", "internal", "appmenus-dispvm", "menu-items", "preload-dispvm-max")},
-                         {"gui": "1", "internal": None, "appmenus-dispvm": "1", "menu-items": "tor-browser.desktop", "preload-dispvm-max": "1"})
+                         {"gui": "1", "internal": None, "appmenus-dispvm": "1", "menu-items": "tor-browser.desktop tor-browser-safer.desktop", "preload-dispvm-max": "1"})
         for f in "qrexec", "supported-rpc.qubes.WaitForRunningSystem":      # or qubesd refuses the preload
             self.assertEqual(gui["features"][f], "1")
         menu = pathlib.Path(self.tmp.name, "menu")
         self.assertEqual(menu.read_text(), "sync gvp-template\n--update --force fata-morgana\n")
         files = self.files()
-        self.assertEqual(len(files), 5, files)
+        self.assertEqual(len(files), 6, files)
         self.assertIn("etc/qubes/policy.d/31-gvpool.policy", files)
         self.assertEqual(self.policy().count("allow target=sys-whonix"), 2)
         self.assertIn("allow target=sys-whonix autostart=no", self.policy())
@@ -174,6 +182,22 @@ class InstallTest(unittest.TestCase):
         self.assertEqual({n: v["class"] for n, v in self.q.vms.items()}, {n: v["class"] for n, v in before.items()})
         self.assertEqual(self.files(), [])
 
+    def test_says_what_is_too_old(self):
+        fine = self.script("install.sh", *ARGS)
+        self.assertNotIn("NOT SAFE", fine)
+        for versions, words in [
+            ({"xen": "4.19.6-9.fc41"}, "Xen is 4.19.6-9.fc41"), ({"installed": 9999999999}, "the old one still runs"),
+            ({"xen": ""}, "the version of Xen could not be read"),
+            ({"gui": "4.3.9"}, "qubes-gui-daemon is 4.3.9"), ({"kernel": "6.12.47-1.fc41"}, "the kernel of gvp-backend is 6.12.47-1.fc41"),
+            ({"kernel": ""}, "not from dom0"),
+        ]:
+            self.versions(**versions)
+            said = self.script("install.sh", *ARGS).partition("NOT SAFE YET")[2]
+            self.assertIn(words, said)
+            self.assertEqual(said.count("  * "), 1, said)
+        self.versions("4.20.1-1.fc42", "4.10.0", "6.18.100-1.fc41")
+        self.assertNotIn("NOT SAFE", self.script("install.sh", *ARGS))
+
     def test_one_tor_for_all(self):
         before = set(self.q.vms)
         self.q.add("fw-net", klass="AppVM", state="Running")
@@ -223,6 +247,11 @@ class InstallTest(unittest.TestCase):
         self.script("install.sh", "--template", "gvp-template")     # and no netvm is needed
         self.assertEqual(self.policy().count("allow target=core-tor-u"), 2)
         self.assertEqual(self.q.vms["gvp-backend"]["features"]["vm-config.gvp-tor-control"], "1")
+        self.assertEqual(self.q.vms["core-tor-u"], was)
+        self.script("install.sh", *ARGS, "--keep-guards", fails=True)
+        # only when it is asked for
+        self.script("install.sh", "--template", "gvp-template", "--shared-tor", "sys-whonix", "--keep-guards")
+        self.assertEqual(self.q.vms["core-tor-u"]["features"].get("gvpool-guards"), "")
         self.script("install.sh", *ARGS)
         self.script("uninstall.sh")
         self.assertEqual(self.q.vms["core-tor-u"], was)
@@ -241,8 +270,17 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(self.q.vms["gvp-backend"]["features"]["vm-config.gvp-tor-control"], "1")
         self.assertEqual(self.policy().count("allow target=@dispvm:gvp-tor\n"), 2)     # none with autostart=no
         self.assertNotIn("@TORVM@", self.policy())
+        # what gvpool-manager has written down stays
+        self.assertEqual(self.q.vms["gvp-tor"]["features"]["gvpool-guards"], "")
+        self.q.vms["gvp-tor"]["props"]["kernelopts"] = "--guards=" + guard
+        self.q.vms["gvp-tor"]["features"]["gvpool-guards"] = guard + ":740000:740000"
+        self.script("install.sh", *own)
+        self.assertEqual(self.value("gvp-tor", "kernelopts"), "--guards=" + guard)
+        self.assertEqual(self.q.vms["gvp-tor"]["features"]["gvpool-guards"], guard + ":740000:740000")
         self.script("install.sh", *own, "--tor-guard", guard)
         self.assertEqual(self.value("gvp-tor", "kernelopts"), "--guard=" + guard)
+        self.assertNotIn("gvpool-guards", self.q.vms["gvp-tor"]["features"])
+        self.assertIn("--keep-guards is for", self.script("install.sh", *own, "--keep-guards", fails=True))
         # from one to the other
         self.script("install.sh", *ARGS)
         self.assertNotIn("gvp-tor", self.q.vms)
@@ -250,6 +288,111 @@ class InstallTest(unittest.TestCase):
         self.script("uninstall.sh")
         self.assertEqual(set(self.q.vms), before | {"fw-net"})
         self.assertEqual(self.files(), [])
+
+    def test_small_kernel(self):
+        kernels = self.root / "var/lib/qubes/vm-kernels/gvp-backend"
+        self.assertIn("without a kernel", self.script("install.sh", *ARGS, "--small-kernel", fails=True))
+        own = self.bundle / "vm-kernels/gvp-backend"
+        own.mkdir()
+        for name, text in ("vmlinuz", "small"), ("version", "6.18.71\n"), ("default-kernelopts-common.txt", "a b \n"), ("default-kernelopts-nopci.txt", "\n"):
+            (own / name).write_text(text)
+        subprocess.run("find . -type f ! -name SHA256SUMS | xargs sha256sum > SHA256SUMS", shell=True, cwd=self.bundle, check=True)
+        self.assertNotIn("NOT SAFE", self.script("install.sh", *ARGS, "--small-kernel"))
+        self.assertEqual(self.value("gvp-backend", "kernel"), "gvp-backend")
+        self.assertEqual((kernels / "default-kernelopts-common.txt").read_text(), "a b \n")
+        (own / "version").write_text("6.18.1\n")
+        subprocess.run("find . -type f ! -name SHA256SUMS | xargs sha256sum > SHA256SUMS", shell=True, cwd=self.bundle, check=True)
+        self.assertIn("the kernel of gvp-backend is 6.18.1", self.script("install.sh", *ARGS, "--small-kernel"))
+        self.script("install.sh", *ARGS)
+        self.assertTrue(self.q.property("gvp-backend", "kernel")[0])        # Qubes' default again
+        self.script("uninstall.sh")
+        self.assertEqual(self.files(), [])
+
+    def release(self, number, browser="16.0.5", urgent=0, sign=None):
+        """puts a release into the directory `dist` of the build qube"""
+        t = pathlib.Path(self.tmp.name)
+        dist, new = t / "dist", t / "new"
+        shutil.rmtree(new, ignore_errors=True)
+        dist.mkdir(exist_ok=True)
+        text = f"fata-morgana 1\nnumber {number}\nbrowser {browser}\nbuilt 2026-12-30\nurgent {urgent}\n"
+        shutil.copytree(self.bundle, new / "gvpool-dom0")
+        (new / "gvpool-dom0/RELEASE").write_text(text)
+        subprocess.run("find . -type f ! -name SHA256SUMS | xargs sha256sum > SHA256SUMS", shell=True, cwd=new / "gvpool-dom0", check=True)
+        (new / "gvpool-backend").mkdir()
+        (new / "gvpool-backend/install.sh").write_text(f"echo {number} >> {t}/template\n")
+        for part in "dom0", "backend":
+            f = dist / f"gvpool-{part}.tar.gz"
+            subprocess.run(["tar", "-C", new, "-czf", f, f"gvpool-{part}"], check=True)
+            text += f"{part} {hashlib.sha256(f.read_bytes()).hexdigest()} {f.stat().st_size}\n"
+        (dist / "release.txt").write_text(text)
+        if sign:
+            subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", sign, "-in", dist / "release.txt", "-out", dist / "release.txt.sig"], check=True)
+        return dist
+
+    def test_update(self):
+        t = pathlib.Path(self.tmp.name)
+        self.q.add("builder", klass="AppVM", state="Running")
+        self.program("qvm-run", f"#!/bin/sh\necho \"$*\" >> {t}/runs\nfor c; do :; done\nexec sh -c \"$c\"\n")
+        self.program("systemd-cat", f"#!/bin/sh\necho \"$*\" >> {t}/started\n")
+        self.script("install.sh", *ARGS, "--sessions", "2")
+        features = self.q.vms["gvp-backend"]["features"]
+        update = self.root / "usr/local/bin/gvpool-update"
+        self.assertIn("--from", self.script(update, fails=True))
+        self.assertEqual(self.script(update, "--check"), "")
+        dist = self.release("2026123012")
+        self.script(update, "--from", "nobody", dist, fails=True)
+        self.script(update, "--from", "builder", f"{dist};x", fails=True)
+        self.script(update, "--from", "builder", dist)
+        self.assertEqual(features["gvpool-from"], f"builder {dist}")
+        self.assertEqual(self.script(update, "--check"), "2026123012 16.0.5 0\n")
+        self.assertIn("--no-autostart", (t / "runs").read_text().splitlines()[-1])
+        self.assertIn("nothing changed", self.script(update, answer="n\n", fails=True, talks=True))
+        self.assertFalse((t / "template").exists())
+        features["prohibit-start"] = "old"
+        self.assertIn("release 2026123012", self.script(update, answer="y\n", talks=True))
+        self.assertEqual((t / "template").read_text(), "2026123012\n")
+        self.assertEqual(features["gvpool-release"], "2026123012 16.0.5 2026-12-30")
+        self.assertNotIn("prohibit-start", features)
+        self.assertEqual(features["vm-config.gvp-sessions"], "2")       # as it was installed
+        self.assertIn("gvpool-manager", (t / "started").read_text())
+        self.assertIn("nothing newer", self.script(update))
+
+        # neither an older one, nor one that is damaged or of another form
+        self.release("2026123011")
+        self.assertIn("nothing newer", self.script(update))
+        self.script(t / "new/gvpool-dom0/install.sh", *ARGS, fails=True)
+        self.release("2026123109")
+        good = (dist / "release.txt").read_text()
+        (dist / "gvpool-backend.tar.gz").write_bytes(b"x" * (dist / "gvpool-backend.tar.gz").stat().st_size)
+        self.script(update, answer="y\n", fails=True, talks=True)
+        (dist / "gvpool-dom0.tar.gz").write_bytes(b"x")
+        self.assertIn("damaged", self.script(update, answer="y\n", fails=True, talks=True))
+        for bad in good + "more\n", good.replace("16.0.5", "16.0.5 $(x)"), good.replace("fata-morgana 1", "fata-morgana 2"), "x" * 5000, "":
+            (dist / "release.txt").write_text(bad)
+            self.assertIn("cannot read", self.script(update, fails=True))
+            self.assertEqual(self.script(update, "--check"), "")
+        self.assertEqual((t / "template").read_text(), "2026123012\n")
+        self.assertEqual(features["gvpool-release"], "2026123012 16.0.5 2026-12-30")
+
+        # with a key, only what it has signed
+        for k in "mine", "other":
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", t / k], check=True)
+        subprocess.run(["openssl", "pkey", "-in", t / "mine", "-pubout", "-out", t / "mine.pub"], check=True)
+        self.script(update, "--from", "builder", dist, "--key", dist / "release.txt", fails=True)
+        self.script(update, "--from", "builder", dist, "--key", t / "mine.pub")
+        self.release("2026123110", urgent=1)
+        self.assertIn("no good signature", self.script(update, fails=True))
+        self.release("2026123110", urgent=1, sign=t / "other")
+        self.assertIn("no good signature", self.script(update, "--check", fails=True))
+        self.release("2026123110", urgent=1, sign=t / "mine")
+        self.assertEqual(self.script(update, "--check"), "2026123110 16.0.5 1\n")
+        self.script(update, answer="y\n", talks=True)
+        self.assertEqual(features["gvpool-release"], "2026123110 16.0.5 2026-12-30")
+
+        features["prohibit-start"] = "old"
+        self.script(update, "--anyway", "7")
+        self.assertNotIn("prohibit-start", features)
+        self.assertRegex(features["gvpool-anyway"], r"^20\d\d-\d\d-\d\d$")
 
     def test_replaces_the_first_version(self):
         self.q.add("gvp-proxy-1", state="Running", gvpool_managed="1")
@@ -295,11 +438,13 @@ class BackendTest(unittest.TestCase):
             t = pathlib.Path(tmp)
             backend = DOM0.parent / "backend"
             bundle, dest = t / "bundle", t / "dest"
-            (bundle / "lib/root/gvp").mkdir(parents=True)
+            (bundle / "lib").mkdir(parents=True)
+            (bundle / "lib/root.erofs").touch()
             shutil.copy(backend / "install.sh", bundle)
             shutil.copy(backend / "qubes/gvpool.service", bundle)
             shutil.copy(backend / "qubes/gvpool-clock.timer", bundle)
-            shutil.copy(backend / "qubes/tor-browser.desktop", bundle)
+            for name in "tor-browser.desktop", "tor-browser-safer.desktop":
+                shutil.copy(backend / "qubes" / name, bundle)
             shutil.copy(backend / "qubes/fata-morgana.svg", bundle)
             shutil.copytree(backend / "qubes/rpc-config", bundle / "rpc-config")
             shutil.copy(backend / "qubes/gvpool-start", bundle / "lib")
@@ -311,10 +456,13 @@ class BackendTest(unittest.TestCase):
             (dest / "usr/bin").mkdir(parents=True)
             run(code=1)                                 # no qrexec agent
             (dest / "usr/bin/qrexec-client-vm").touch(0o755)
+            run(code=1)                                 # no group qubes
+            (dest / "etc").mkdir()
+            (dest / "etc/group").write_text("root:x:0:\nqubes:x:98:user\n")
+            (dest / "usr/lib/gvpool/root").mkdir(parents=True)  # from an earlier version
             run()
-            (dest / "usr/lib/gvpool/root/old").touch()  # from an earlier version
-            run()
-            self.assertFalse((dest / "usr/lib/gvpool/root/old").exists())
+            self.assertFalse((dest / "usr/lib/gvpool/root").exists())
+            self.assertTrue((dest / "usr/lib/gvpool/root.erofs").exists())
             self.assertTrue(os.access(dest / "usr/lib/gvpool/gvpool-start", os.X_OK))
             self.assertEqual(os.readlink(dest / "etc/qubes-rpc/gvp.Display"), "/run/gvpool/display.sock")
             self.assertEqual((dest / "etc/systemd/system/multi-user.target.wants/gvpool.service").read_text(),
@@ -322,7 +470,7 @@ class BackendTest(unittest.TestCase):
             self.assertIn("gvpool-clock.timer", (dest / "etc/systemd/system/gvpool.service").read_text())
             self.assertTrue((dest / "etc/systemd/system/gvpool-clock.timer").exists())
             run("--remove")
-            self.assertEqual([p.name for p in dest.rglob("*") if not p.is_dir()], ["qrexec-client-vm"])
+            self.assertEqual([p.name for p in dest.rglob("*") if not p.is_dir()], ["group", "qrexec-client-vm"])
 
 
 class PolicyTest(unittest.TestCase):

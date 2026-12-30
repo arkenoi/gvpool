@@ -1,5 +1,5 @@
 [workspace]
-members = ["proto", "inner", "daemon"]
+members = ["proto", "inner", "daemon", "boot"]
 resolver = "2"
 
 [profile.release]

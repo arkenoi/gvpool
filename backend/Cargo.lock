@@ -29,6 +29,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gvp-boot"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "gvp-inner"
 version = "0.1.0"
 dependencies = [

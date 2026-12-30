@@ -11,10 +11,52 @@ ExecCondition=/bin/sh -c '/usr/bin/qubesdb-read -q /vm-config/gvp-pool > /dev/nu
 ExecStart=/usr/lib/gvpool/gvpool-start
 ExecStartPost=/bin/sh -c 'until [ -S /run/gvpool/display.sock ]; do sleep 0.05; done'
 # see there; without Qubes' agent there is nothing to start
-ExecStartPost=-/usr/bin/systemctl start --no-block gvpool-clock.timer
+ExecStartPost=-+/usr/bin/systemctl start --no-block gvpool-clock.timer
+# The last browser has been closed: the qube goes, so that nothing outlives
+# the sessions it saw. gvpoold has no right to end it.
+ExecStopPost=+/bin/sh -c '[ "$EXIT_STATUS" != 75 ] || exec /usr/bin/systemctl --no-block poweroff'
 TimeoutStartSec=15
+RuntimeDirectory=gvpool
+RuntimeDirectoryMode=0711
 # one cgroup per session, made by gvpoold
 Delegate=yes
+
+# gvpoold is not root. It is a user that exists only while it runs, in the
+# group that Qubes lets use the devices, and may do three things more than
+# others: take other user ids, for the sessions and helpers that get users of
+# their own, and end processes of those.
+DynamicUser=yes
+User=gvpool
+SupplementaryGroups=qubes
+AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL
+NoNewPrivileges=yes
+# No file of the qube can be written to but those in /run/gvpool, and no
+# file of its user read.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# ProtectKernelTunables, ProtectKernelLogs and ProtectProc would hide parts of
+# /proc, and then the kernel lets no sandbox have a /proc of its own.
+ProtectKernelModules=yes
+ProtectClock=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@clock @cpu-emulation @module @obsolete @raw-io @reboot @swap
+SystemCallErrorNumber=EPERM
+# For gvpoold, its helpers and all sessions: no disk and no other device but
+# those through which qubes share memory and talk to each other. A session
+# cannot open even these, since it is not in their group.
+DevicePolicy=closed
+DeviceAllow=/dev/xen/gntdev rw
+DeviceAllow=/dev/xen/gntalloc rw
+DeviceAllow=/dev/xen/evtchn rw
+DeviceAllow=/dev/xen/privcmd rw
+DeviceAllow=/dev/xen/hypercall rw
+DeviceAllow=/dev/xen/xenbus rw
 OOMScoreAdjust=-900
 # A waiting session is frozen and never gets a SIGTERM that runsc handles, so
 # each stop would last until its timeout. Nothing here needs one: gvpoold does

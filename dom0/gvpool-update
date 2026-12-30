@@ -1,0 +1,107 @@
+#!/bin/bash
+# gvpool-managed-file
+# Brings a new release of Fata Morgana from the qube that built it, and
+# installs both parts. Runs in dom0, as the normal user.
+#
+#   gvpool-update --from QUBE DIR [--key FILE]
+#                      DIR in QUBE has what build.sh writes to dist/: say it
+#                      once, it is remembered. With --key only a release with a
+#                      signature by this public key (Ed25519, PEM) is taken.
+#   gvpool-update      installs the release that is there, if it is newer
+#   gvpool-update --check
+#                      only says if there is a newer one, and starts no qube
+#   gvpool-update --anyway DAYS
+#                      lets a release that is too old be used for so long
+#
+# What QUBE sends is read as a list of fixed form, at most 1 KiB, and two
+# archives with the size and hash in that list. dom0 unpacks only the small one
+# with its own programs; the browser's goes to the template as it is.
+set -euo pipefail
+BACKEND=gvp-backend
+KEY=${GVP_DESTDIR:-}/etc/gvpool-release.pem
+MAX_DOM0=$((64 << 20)) MAX_BACKEND=$((4 << 30))
+die() { echo "${0##*/}: $*" >&2; exit 1; }
+feature() { qvm-features "$BACKEND" "$1" 2> /dev/null || true; }
+restart_manager() {
+    pkill -u "$(id -u)" -f '^/usr/bin/python3 /usr/local/bin/gvpool-manager' || true
+    (systemd-cat -t gvpool-manager gvpool-manager < /dev/null > /dev/null 2>&1 &)
+}
+
+CHECK=0 START=()
+case ${1-} in
+    --from)
+        [ $# = 3 ] || { [ $# = 5 ] && [ "$4" = --key ]; } || die "usage: --from QUBE DIR [--key FILE]"
+        qvm-check --quiet "$2" > /dev/null 2>&1 || die "there is no qube $2"
+        [[ $3 =~ ^/[A-Za-z0-9/._-]{1,200}$ ]] || die "not the full name of a directory, or one with unusual characters: $3"
+        if [ $# = 5 ]; then
+            openssl pkey -pubin -in "$5" -noout -text 2> /dev/null | grep -q '^ED25519' || die "$5 is no public key (Ed25519, PEM)"
+            sudo install -D -m 0644 "$5" "$KEY"
+        elif [ -e "$KEY" ]; then echo "Releases still need a signature by the key in $KEY; remove that file if they are to need none"; fi
+        qvm-features "$BACKEND" gvpool-from "$2 $3"
+        exit ;;
+    --anyway)
+        [[ ${2-} =~ ^[1-9][0-9]?$ ]] || die "--anyway needs a number of days, 99 at most"
+        qvm-features "$BACKEND" gvpool-anyway "$(date -d "+$2 days" +%F)"
+        qvm-features --unset "$BACKEND" prohibit-start 2> /dev/null || true
+        restart_manager
+        echo "It can be used until $(date -d "+$2 days" +%F). What was found in it since it was built stays open."
+        exit ;;
+    --check) CHECK=1 START=(--no-autostart) ;;
+    '') ;;
+    *) sed -n '3,/^set /s/^# \{0,1\}//p' "$0"; [ "$1" = --help ] && exit 0; exit 2 ;;
+esac
+
+read -r QUBE DIR < <(feature gvpool-from) || true
+if [ -z "${DIR-}" ]; then
+    [ "$CHECK" = 0 ] || exit 0
+    die "say first where new releases are: --from QUBE DIR (see --help)"
+fi
+# fetch FILE BYTES
+fetch() { qvm-run "${START[@]}" --pass-io --no-gui "$QUBE" "cat $DIR/$1" < /dev/null 2> /dev/null | head -c "$2"; }
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+fetch release.txt 1024 | LC_ALL=C tr -cd '\n -~' > "$WORK/release.txt" || true
+TEXT=$(cat "$WORK/release.txt")
+HASH='[0-9a-f]{64}'
+if ! [[ $TEXT =~ ^"fata-morgana 1"$'\n'"number "([0-9]{10})$'\n'"browser "([0-9][0-9a-z.]{0,15})$'\n'"built "(20[0-9]{2}-[01][0-9]-[0-3][0-9])$'\n'"urgent "([01])$'\n'"dom0 "($HASH)" "([1-9][0-9]{0,9})$'\n'"backend "($HASH)" "([1-9][0-9]{0,9})$ ]]; then
+    [ "$CHECK" = 0 ] || exit 0
+    die "$QUBE has no release in $DIR, or one that this cannot read"
+fi
+NUMBER=${BASH_REMATCH[1]} BROWSER=${BASH_REMATCH[2]} URGENT=${BASH_REMATCH[4]}
+DOM0=${BASH_REMATCH[5]} DOM0_SIZE=${BASH_REMATCH[6]} BIG=${BASH_REMATCH[7]} BIG_SIZE=${BASH_REMATCH[8]}
+if [ -e "$KEY" ]; then
+    fetch release.txt.sig 64 > "$WORK/sig" || true
+    openssl pkeyutl -verify -pubin -inkey "$KEY" -rawin -in "$WORK/release.txt" -sigfile "$WORK/sig" > /dev/null 2>&1 ||
+        die "the release in $QUBE has no good signature"
+fi
+read -r HAVE _ < <(feature gvpool-release; echo) || true
+if [ "$NUMBER" -le "${HAVE:-0}" ]; then
+    [ "$CHECK" = 1 ] || echo "There is nothing newer than what is installed."
+    exit 0
+fi
+if [ "$CHECK" = 1 ]; then echo "$NUMBER $BROWSER $URGENT"; exit 0; fi
+[ "$DOM0_SIZE" -le "$MAX_DOM0" ] && [ "$BIG_SIZE" -le "$MAX_BACKEND" ] || die "the release is too large"
+
+read -r -a OPTIONS < <(feature gvpool-options; echo) || true
+TEMPLATE=''
+for ((i = 0; i + 1 < ${#OPTIONS[@]}; i++)); do
+    [ "${OPTIONS[i]}" != --template ] || TEMPLATE=${OPTIONS[i + 1]}
+done
+[ -n "$TEMPLATE" ] || die "how it was installed is not known; run the new install.sh yourself this time"
+echo "New: Tor Browser $BROWSER, release $NUMBER, from $QUBE"
+read -r -p "This closes all browsers of Fata Morgana and changes $TEMPLATE. Go on? [y/N] " ANSWER || true
+[ "$ANSWER" = y ] || die "nothing changed"
+
+echo "The part for dom0"
+fetch gvpool-dom0.tar.gz "$DOM0_SIZE" > "$WORK/dom0.tar.gz" || true
+[ "$(sha256sum < "$WORK/dom0.tar.gz")" = "$DOM0  -" ] || die "the part for dom0 is damaged; nothing changed"
+tar -C "$WORK" --no-same-owner -xzf "$WORK/dom0.tar.gz"
+echo "The part for $TEMPLATE, $((BIG_SIZE >> 20)) MiB"
+# shellcheck disable=SC2016  # for the shell in the template
+fetch gvpool-backend.tar.gz "$BIG_SIZE" | qvm-run --pass-io --no-gui -u root "$TEMPLATE" 'set -e; d=$(mktemp -d /var/tmp/gvpool.XXXXXX); trap "rm -rf $d" EXIT; cat > "$d/b"; echo "'"$BIG"'  $d/b" | sha256sum -c --quiet; tar -C "$d" --no-same-owner -xzf "$d/b"; rm "$d/b"; sh "$d/gvpool-backend/install.sh"' > /dev/null ||
+    die "$TEMPLATE could not be changed; dom0 stays as it was. If the backend was replaced already, browsers say so at their next start: repeat this"
+qvm-shutdown --wait "$TEMPLATE"
+"$WORK/gvpool-dom0/install.sh" "${OPTIONS[@]}" --yes
+restart_manager
+echo "Installed: Tor Browser $BROWSER, release $NUMBER"

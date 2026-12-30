@@ -1,16 +1,18 @@
 # Third-party components
 
 The MIT licence in `LICENSE` covers the files written for this project. These
-two change code of others and have the licence of that code:
+three change code of others and have the licence of that code:
 
 | Path | What | Licence |
 |---|---|---|
 | `proxy/patches/0001-mirage-xen-larger-grant-table.patch` | patch for [mirage-xen](https://github.com/mirage/mirage-xen) | ISC |
 | `proxy/patches/0002-mirage-qubes-peer-and-versions.patch` | patch for [mirage-qubes](https://github.com/mirage/mirage-qubes) | BSD-2-Clause |
+| `backend/gvisor/fewer-calls.patch` | patch for [gVisor](https://github.com/google/gvisor) | Apache-2.0 |
 
 What `build.sh` packs contains much more, and each part keeps its own licence:
 
-- `gvpool-backend.tar.gz`: gVisor (Apache-2.0), Tor Browser and files of Debian
+- `gvpool-backend.tar.gz`: gVisor (Apache-2.0, two of its programs
+  changed by the patch above), Tor Browser and files of Debian
   packages from the image of
   [qtb](https://github.com/arkenoi/fata-morgana/blob/main/THIRD-PARTY.md), an X
   server with its libraries from the machine that built it, and the Rust crates
@@ -18,7 +20,8 @@ What `build.sh` packs contains much more, and each part keeps its own licence:
 - `gvpool-dom0.tar.gz`: Solo5, the OCaml runtime, the libraries in
   `proxy/gvp-proxy-xen.opam.locked`, and those of
   [qubes-mirage-tor](https://github.com/arkenoi/qubes-mirage-tor) if its image
-  is packed too
+  is packed too, and the Linux kernel (GPL-2.0) of the version that `build.sh`
+  names, unchanged, with the settings in `kernel/config`
 
 Whoever passes the bundles on has to pass on those licences, and for the parts
 under the GPL and LGPL the source as well.

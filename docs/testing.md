@@ -58,18 +58,24 @@ qubes-mirage-tor: build it again. Result: two bundles in `$GVP_BUILD/dist`.
 
 ## 5. Without Xen: real gVisor, real browser
 
-The images for the bench are also needed by `pattern` and `files`:
+The images for the bench are also needed by `pattern`, `files` and `attack`:
 
     mkdir -p /tmp/bundle && sudo tar -C /tmp/bundle -xzf $GVP_BUILD/dist/gvpool-backend.tar.gz
-    sudo --preserve-env=$KEEP test/bench/mk-image.sh /tmp/bundle/gvpool-backend/lib/root
+    sudo --preserve-env=$KEEP test/bench/mk-image.sh /tmp/bundle/gvpool-backend/lib/root.erofs
 
 These can run at the same time where there is memory for it (2 GB each):
 
-    for t in everyday control restart 'restart plain' 'pattern 300' files; do
+    for t in everyday control restart 'restart plain' 'pattern 300' files attack; do
         echo "== $t"; sudo --preserve-env=$KEEP test/local.sh $t; echo "exit $?"
     done
 
 Every line must begin with `ok`, every exit be 0. `SHOTS=DIR` keeps pictures.
+`UNIT=1` runs gvpoold as systemd does by gvpool.service, with all its rules.
+
+A new Tor Browser can need a system call that `syscalls.txt` lacks, and then
+gets an error for it. `sudo --preserve-env=$KEEP test/syscalls.sh everyday` (or
+another of the tests) names such calls; with `--write` it adds them. Then build
+the backend again and repeat the tests above.
 
 ## 6. dom0's side, and everything on emulated Xen
 

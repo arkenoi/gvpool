@@ -14,4 +14,4 @@ if [ -z "$screen" ]; then
 fi
 if [ "$(setting tor-control 0)" = 1 ]; then set -- --tor-control "$@"; fi
 exec /usr/lib/gvpool/gvpoold --screen "$screen" --pool "$(setting pool 1)" --max "$(setting sessions 0)" --waiting-mib "$(setting waiting-mib 600)" \
-    --session-mib "$(setting session-mib 1200)" --recycle '/usr/bin/systemctl poweroff' "$@"
+    --session-mib "$(setting session-mib 1200)" --recycle "$@"

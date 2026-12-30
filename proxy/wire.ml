@@ -33,9 +33,11 @@ let cursor = 148
 
 (* gvpool's own *)
 let activate = 0x2002
+let safer = 0x2003
 let hello = 0x3001
 let grants = 0x3002
 let busy = 0x3003
+let busy_alarm = 1
 
 (* files *)
 let in_begin = 0x4001
@@ -69,6 +71,13 @@ let field n s =
   let b = Bytes.make n '\000' in
   Bytes.blit_string s 0 b 0 (min (String.length s) (n - 1));
   Bytes.unsafe_to_string b
+
+(* The title of a window in dom0. The mark in front of it comes from the proxy,
+   so no browser can leave it out. Cut between two characters, not within one. *)
+let window_title s =
+  let s = "[FM] " ^ s in
+  let rec cut i = if i > 0 && Char.code s.[i] land 0xc0 = 0x80 then cut (i - 1) else i in
+  field 128 (if String.length s < 128 then s else String.sub s 0 (cut 127))
 
 (* A byte stream that is read in exact pieces. *)
 module Reader = struct

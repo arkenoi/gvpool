@@ -16,7 +16,7 @@ KEYPRESS, BUTTON, MOTION, CROSSING, FOCUS = 124, 125, 126, 127, 128
 CONFIGURE, SHMIMAGE, CLOSE = 134, 136, 137
 CLIPBOARD_REQ, CLIPBOARD_DATA, WMNAME, KEYMAP_NOTIFY = 139, 140, 141, 142
 WINDOW_FLAGS, CURSOR = 145, 148
-ACTIVATE, HELLO, GRANTS = 0x2002, 0x3001, 0x3002
+ACTIVATE, SAFER, RENEW, HELLO, GRANTS, BUSY = 0x2002, 0x2003, 0x2004, 0x3001, 0x3002, 0x3003
 IN_BEGIN, IN_DATA, IN_ACK, IN_REPLY = 0x4001, 0x4002, 0x4003, 0x4004
 OUT_BEGIN, OUT_DATA, OUT_ACK, OUT_REPLY = 0x4011, 0x4012, 0x4013, 0x4014
 
@@ -36,11 +36,12 @@ class Proxy:
         ty, body = self.recv(10)
         assert ty == HELLO, ty
         version, self.w, self.h = struct.unpack("<3I", body)
-        assert version == 1
+        assert version == 2
         self.path = os.path.join(grants, str(domid))
         self.pages = (self.w * self.h * 4 + 4095) // 4096
         with open(self.path, "wb") as f:
             f.truncate(self.pages * 4096)
+        os.chmod(self.path, 0o666)      # gvpoold is another user
         self.send(GRANTS, struct.pack(f"<{self.pages + 1}I", domid, *range(self.pages)))
 
     def send(self, ty, body=b""):
@@ -88,7 +89,9 @@ class Proxy:
         while time.monotonic() < end and self.recv(quiet):
             pass
 
-    def activate(self, layout="us++"):
+    def activate(self, layout="us++", safer=False):
+        if safer:
+            self.send(SAFER)
         self.send(ACTIVATE, layout.encode())
         self.focus(True)
 
