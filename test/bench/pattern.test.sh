@@ -142,7 +142,7 @@ want=$(python3 -I -c 'import random, zlib; print(zlib.crc32(random.Random(100000
 [ "$(cat /run/bench/copy-out.txt)" = "report.bin 1000003 $want True" ]; check file-goes-out $? "$(cat /run/bench/copy-out.txt)"
 sleep 3; e2e_shot file-sent
 sed 's/^/FILEOUT /' /run/bench/copy-out.log
-tail -15 "$(console gvp-proxy-1)" | sed 's/^/FILEOUT /'
+tail -45 "$(console gvp-proxy-1)" | sed 's/^/FILEOUT /'
 
 qtb-xprobe close -w "$w1"
 wait_until "$GVP_WAIT" gone gvp-proxy-1; check proxy-1-ends-with-browser $?
