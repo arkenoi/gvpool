@@ -1,5 +1,10 @@
 # Fata Morgana
 
+> **This has moved.** Since 2026-12-30 it is the folder
+> [`gvpool/` of arkenoi/fata-morgana](https://github.com/arkenoi/fata-morgana/tree/main/gvpool),
+> with its whole history. Releases, changes and issues are there; nothing new
+> comes here. Old links and commits stay valid.
+
 Disposable Tor Browsers for Qubes OS R4.3 that are already waiting when you
 click. In the menu there is one disposable qube, **`fata-morgana`**, with two
 shortcuts, **Tor Browser** and **Tor Browser (Safer)**. Each click makes a new instance: a window, a qube
