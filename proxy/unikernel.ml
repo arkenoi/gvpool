@@ -434,17 +434,24 @@ let send_file t qrexec =
         | `Stdout s -> in_pieces max_file_reply s (fun s -> to_bridge t (message out_reply s)) >>= fun () -> read flow
         | `Eof | `Exit_code _ -> Lwt.return_unit
       in
+      let failed e =
+        Log.warn (fun f -> f "sending a file: %s" (Printexc.to_string e));
+        Lwt.return_unit
+      in
+      (* It runs in a thread of its own: what the other qube makes fail here
+         would end the unikernel. *)
       let client r =
-        (match r with
-        | `Ok flow -> Lwt.pick [ write flow; read flow ]
-        | `Permission_denied | `Closed | `Error _ -> Lwt.return_unit)
+        Lwt.catch
+          (fun () ->
+            match r with
+            | `Ok flow -> Lwt.pick [ write flow; read flow ]
+            | `Permission_denied | `Closed | `Error _ -> Lwt.return_unit)
+          failed
         >|= fun () -> Lwt.wakeup_later finish ()
       in
       Lwt.catch
         (fun () -> Qubes.RExec.qrexec qrexec ~vm:"@default" ~service:"qubes.Filecopy" client >>= function `Ok -> finished | `Closed -> Lwt.return_unit)
-        (fun e ->
-          Log.warn (fun f -> f "sending a file: %s" (Printexc.to_string e));
-          Lwt.return_unit)
+        failed
       >>= fun () ->
       t.going <- None;
       to_bridge t (message out_reply "")
