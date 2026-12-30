@@ -97,6 +97,13 @@ window names it. "Send to qube..." there makes dom0 ask for the target, and
 the file lands in that qube's `QubesIncoming` as after `qvm-copy`. "Close" removes
 the line, not the file.
 
+The question for the clipboard and for files comes from `31-gvpool.policy`,
+which dom0 reads after your own `30-user.policy`: what you deny there for all
+qubes is denied for these windows too, and what you allow there for all qubes
+is allowed. The files of Qubes Global Config (`50-config-...`) are read later,
+so what is set there for the clipboard and for copying files does not change
+these questions.
+
 * Only files directly in the folder `Downloads` are offered, one at a time.
 * 256 MiB may be copied into one session. Its files are in its 1200 MiB of
   memory, downloads too.
@@ -178,7 +185,7 @@ Copy the backend bundle into it from the qube where you built it, here called
 `qtb.SocksMux`. With `sys-whonix` the browser would wait for it and load
 nothing.
 
-It makes the qubes below, a policy file, the kernels for the unikernels and
+It makes the qubes below, two policy files, the kernels for the unikernels and
 `gvpool-manager`, which is started at login and starts the backend again after
 its end. `--help` lists the options, among them the number of sessions. Run it
 again to change something, and then name the kind of tor each time; that also

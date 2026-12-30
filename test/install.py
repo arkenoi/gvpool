@@ -121,7 +121,8 @@ class InstallTest(unittest.TestCase):
         menu = pathlib.Path(self.tmp.name, "menu")
         self.assertEqual(menu.read_text(), "sync gvp-template\n--update --force fata-morgana\n")
         files = self.files()
-        self.assertEqual(len(files), 4, files)
+        self.assertEqual(len(files), 5, files)
+        self.assertIn("etc/qubes/policy.d/31-gvpool.policy", files)
         self.assertEqual(self.policy().count("allow target=sys-whonix"), 2)
         self.assertIn("allow target=sys-whonix autostart=no", self.policy())
         self.assertTrue((self.root / "usr/local/bin/gvpool-manager").stat().st_mode & stat.S_IXUSR)
@@ -132,6 +133,17 @@ class InstallTest(unittest.TestCase):
         self.assertEqual({(m, a) for m, a, _ in self.changes()},
                          {("admin.vm.feature.Remove", "preload-dispvm-max"), ("admin.vm.feature.Set", "preload-dispvm-max")})
         self.assertEqual(menu.read_text().count("sync"), 1)
+
+        # over an installation of a version that had the questions in the first file
+        late = self.root / "etc/qubes/policy.d/31-gvpool.policy"
+        first = self.policy()
+        self.assertNotIn(" ask", "".join(line for line in first.splitlines(True) if not line.startswith("#")))
+        (self.root / "etc/qubes/policy.d/30-gvpool.policy").write_text(
+            first + "qubes.ClipboardPaste * @tag:gvp-proxy @anyvm ask\nqubes.Filecopy * @tag:gvp-proxy @anyvm ask\n")
+        late.unlink()
+        self.script("install.sh", *ARGS)
+        self.assertEqual(self.policy(), first)
+        self.assertEqual(late.read_text(), (DOM0 / "31-gvpool.policy").read_text())
 
         # a tor qube with a control port, and back
         for args, want in ([*ARGS, "--tor-control"], "1"), (ARGS, "0"):
@@ -317,8 +329,14 @@ class PolicyTest(unittest.TestCase):
     def test_policy(self):
         from qrexec.policy.parser import Request, StringPolicy
         from qrexec import exc
-        text = (DOM0 / "30-gvpool.policy.in").read_text().replace("@TORVM@", "sys-whonix").replace("@AGAIN@", " autostart=no")
-        policy = StringPolicy(policy={"__main__": text + "\n* * @anyvm @anyvm allow\n* * @anyvm @adminvm allow\n"})
+        early = (DOM0 / "30-gvpool.policy.in").read_text().replace("@TORVM@", "sys-whonix").replace("@AGAIN@", " autostart=no")
+        late = (DOM0 / "31-gvpool.policy").read_text()
+        stock = "\n* * @anyvm @anyvm allow\n* * @anyvm @adminvm allow\n"
+        # as dom0 reads them: ours, what sorts between the two (the user's 30-user.policy, qtb's 30-qtb.policy), ours
+        # again, Qubes Global Config's 50-config-..., Qubes' own
+        def read(users="", config=""):
+            return StringPolicy(policy={"__main__": early + "\n" + users + "\n" + late + "\n" + config + stock})
+        policy = read()
         def vm(kind, tags=()):
             return {"tags": list(tags), "type": kind, "default_dispvm": None, "dispvm_allowed": False, "template_for_dispvms": False,
                     "power_state": "Running", "icon": "x", "guivm": "dom0", "uuid": "0", "internal": False, "is_preload": False, "relayvm": None}
@@ -362,9 +380,58 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(ask("work", "gvp.Display", "gvp-backend"), "deny")
         self.assertEqual(ask("work", "gvp.Display", "@default"), "deny")
 
+        # A disposable of its own (@dispvm) is never a proxy's to have, and without a line of the user's no new
+        # disposable of Fata Morgana's template is.
+        info["domains"]["fata-morgana"] = {**vm("AppVM", ["gvp-proxy"]), "template_for_dispvms": True, "power_state": "Halted"}
+        info["domains"]["work-dvm"] = {**vm("AppVM"), "template_for_dispvms": True}
+        for service in "qubes.Filecopy", "qubes.OpenURL", "qubes.VMShell":
+            self.assertEqual(ask("gvp-proxy-1", service, "@dispvm"), "deny", service)
+            self.assertEqual(ask("gvp-proxy-1", service, "@dispvm:fata-morgana"), "deny", service)
+        offered = policy.evaluate(Request("qubes.Filecopy", "+", "gvp-proxy-1", "@default", system_info=info)).targets_for_ask
+        self.assertEqual(sorted(offered), ["@dispvm:work-dvm", "sys-whonix", "work", "work-dvm"])
+
+        # What the user denies for all qubes in 30-user.policy holds for a window too: that file is read after
+        # 30-gvpool.policy and before 31-gvpool.policy.
+        policy = read("qubes.Filecopy * @anyvm work deny\nqubes.ClipboardPaste * @anyvm work deny\n")
+        self.assertEqual(ask("gvp-proxy-1", "qubes.Filecopy", "work"), "deny")
+        self.assertEqual(ask("gvp-proxy-1", "qubes.ClipboardPaste", "work"), "deny")
+        self.assertEqual(ask("gvp-proxy-1", "qubes.ClipboardPaste", "sys-whonix"), "AskResolution")
+        offered = policy.evaluate(Request("qubes.Filecopy", "+", "gvp-proxy-1", "@default", system_info=info)).targets_for_ask
+        self.assertEqual(sorted(offered), ["@dispvm:work-dvm", "sys-whonix", "work-dvm"])
+        policy = read("qubes.Filecopy * @anyvm @anyvm deny\n")
+        for target in "@default", "work", "sys-whonix":
+            self.assertEqual(ask("gvp-proxy-1", "qubes.Filecopy", target), "deny", target)
+        # Nothing of the user's opens dom0 or a disposable of its own to a proxy, or sends its file to a part of
+        # Fata Morgana, and nothing of it changes what the backend may do.
+        policy = read("* * @anyvm @anyvm allow\n* * @anyvm @adminvm allow\n* * @anyvm @dispvm allow\n")
+        for target in "dom0", "@adminvm", "@dispvm":
+            for service in "qubes.Filecopy", "qubes.VMShell", "admin.vm.List":
+                self.assertEqual(ask("gvp-proxy-1", service, target), "deny", (service, target))
+        for target in "gvp-backend", "gvp-proxy-2", "@dispvm:fata-morgana":
+            self.assertEqual(ask("gvp-proxy-1", "qubes.Filecopy", target), "deny", target)
+        for target in "work", "dom0", "@dispvm", "gvp-proxy-1":
+            self.assertEqual(ask("gvp-backend", "qubes.VMShell", target), "deny", target)
+        self.assertEqual(ask("work", "gvp.Display", "gvp-backend"), "deny")
+        # ... but such a line does hold for a proxy and a qube with a name, as for every qube
+        self.assertEqual(ask("gvp-proxy-1", "qubes.VMShell", "work"), "work")
+        # What Qubes Global Config writes is read after 31-gvpool.policy and changes nothing for a window.
+        policy = read(config="qubes.Filecopy * @anyvm work deny\nqubes.ClipboardPaste * @anyvm work deny\n* * @anyvm work allow\n")
+        self.assertEqual(ask("gvp-proxy-1", "qubes.Filecopy", "work"), "AskResolution")
+        self.assertEqual(ask("gvp-proxy-1", "qubes.ClipboardPaste", "work"), "AskResolution")
+        self.assertEqual(ask("gvp-proxy-1", "qubes.VMShell", "work"), "deny")
+        # A file between the two that refuses a service to all qubes, as qtb's 30-qtb.policy does with
+        # qtb.SocksMux, takes nothing from the browsers: the lines they need are in the first file.
+        policy = read("qtb.SocksMux * @anyvm @anyvm deny\nqtb.SocksMux * @anyvm @adminvm deny\n"
+                      "gvp.Display * @anyvm @anyvm deny\nqubes.GetDate * @anyvm @anyvm deny\nqubes.GetDate * @anyvm @adminvm deny\n")
+        self.assertEqual(ask("gvp-backend", "qtb.SocksMux", "@default"), "sys-whonix")
+        self.assertEqual(ask("gvp-backend", "qtb.SocksMux", "@default", "+again"), "sys-whonix")
+        self.assertEqual(ask("gvp-proxy-1", "gvp.Display", "@default"), "gvp-backend")
+        self.assertEqual(ask("gvp-backend", "qubes.GetDate", "@default", "+nanoseconds"), "dom0")
+        del info["domains"]["fata-morgana"], info["domains"]["work-dvm"]
+
         # a tor for each browser
-        text = (DOM0 / "30-gvpool.policy.in").read_text().replace("@TORVM@", "@dispvm:gvp-tor").replace("@AGAIN@", "")
-        policy = StringPolicy(policy={"__main__": text + "\n* * @anyvm @anyvm allow\n* * @anyvm @adminvm allow\n"})
+        early = (DOM0 / "30-gvpool.policy.in").read_text().replace("@TORVM@", "@dispvm:gvp-tor").replace("@AGAIN@", "")
+        policy = read()
         info["domains"]["gvp-tor"] = {**vm("AppVM", ["gvp-tor"]), "template_for_dispvms": True, "power_state": "Halted"}
         info["domains"]["disp7"] = vm("DispVM", ["gvp-tor"])
         for arg in "+", "+again":

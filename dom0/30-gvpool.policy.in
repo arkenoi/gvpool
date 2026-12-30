@@ -1,7 +1,12 @@
 # gvpool-managed-file
 # Tor Browsers in the qube gvp-backend, shown by the disposables of
 # fata-morgana, which have the tag gvp-proxy.
-# Written by gvpool's install.sh; read before the policies of Qubes itself.
+# Written by gvpool's install.sh; read before your own policy files and those
+# of Qubes itself. What a window may ask you for is in 31-gvpool.policy, which
+# is read after your 30-user.policy: what you deny there stays denied.
+# The lines that make the browsers work stay here, before every file that
+# sorts later: one of those may refuse a service to all qubes, as qtb's
+# 30-qtb.policy does with qtb.SocksMux.
 
 # Each proxy fetches the picture of one browser from the backend, which is
 # started if it is off.
@@ -16,19 +21,20 @@ qtb.SocksMux          *  gvp-backend     @default   allow target=@TORVM@
 # no other.
 qubes.GetDate         *  gvp-backend     @default   allow target=dom0
 
-# Pasting out of a browser asks, as with any other qube.
-qubes.ClipboardPaste  *  @tag:gvp-proxy  @anyvm     ask
+# Sending a downloaded file: the parts of Fata Morgana itself are never
+# offered.
+qubes.Filecopy        *  @tag:gvp-proxy  gvp-backend             deny notify=no
+qubes.Filecopy        *  @tag:gvp-proxy  @tag:gvp-tor            deny notify=no
+qubes.Filecopy        *  @tag:gvp-proxy  @tag:gvp-proxy          deny notify=no
+qubes.Filecopy        *  @tag:gvp-proxy  @dispvm:@tag:gvp-proxy  deny notify=no
 
-# Sending a downloaded file asks for the qube, as with any other qube; the
-# parts of Fata Morgana itself are not offered.
-qubes.Filecopy        *  @tag:gvp-proxy  gvp-backend     deny notify=no
-qubes.Filecopy        *  @tag:gvp-proxy  @tag:gvp-tor    deny notify=no
-qubes.Filecopy        *  @tag:gvp-proxy  @tag:gvp-proxy  deny notify=no
-qubes.Filecopy        *  @tag:gvp-proxy  @anyvm          ask
-
-# Nothing else, and nothing for others to start or read here.
-*                     *  @tag:gvp-proxy  @anyvm     deny notify=no
+# A proxy gets nothing in dom0 and no disposable of its own (@dispvm),
+# whatever a later file says about all qubes. For a qube with a name, and for
+# a new disposable of a template with a name, your files decide first.
 *                     *  @tag:gvp-proxy  @adminvm   deny notify=no
+*                     *  @tag:gvp-proxy  @dispvm    deny notify=no
+# Nothing else for the backend and the tor qubes, and nothing for others to
+# start or read here.
 *                     *  gvp-backend     @anyvm     deny notify=no
 *                     *  gvp-backend     @adminvm   deny notify=no
 *                     *  @tag:gvp-tor    @anyvm     deny notify=no

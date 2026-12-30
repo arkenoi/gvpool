@@ -100,7 +100,7 @@ for q in "$DVM" "$BACKEND" "$GUI" "$TOR"; do
         die "there is a qube $q that was not made by this script"
     fi
 done
-for f in "$POLICY" "$BIN/gvpool-manager" "$AUTOSTART"; do
+for f in "$POLICY" "$POLICY_LATE" "$BIN/gvpool-manager" "$AUTOSTART"; do
     if [ -e "$f" ] && ! grep -q "$FILE_MARK" "$f"; then
         die "there is a file $f that was not made by this script"
     fi
@@ -192,6 +192,8 @@ fi
 WORK=$(mktemp)
 trap 'rm -f "$WORK"' EXIT
 sed "s/@TORVM@/$TARGET/; s/@AGAIN@/$AGAIN/" "$HERE/30-gvpool.policy.in" > "$WORK"
+# the late file first: without it, the early one alone would leave the proxies what Qubes allows every qube
+put "$HERE/31-gvpool.policy" "$POLICY_LATE" 0664
 put "$WORK" "$POLICY" 0664
 put "$HERE/gvpool-manager" "$BIN/gvpool-manager" 0755
 

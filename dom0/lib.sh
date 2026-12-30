@@ -11,6 +11,8 @@ FILE_MARK=gvpool-managed-file       # in every file written here
 DESTDIR=${GVP_DESTDIR:-}            # for tests
 KERNELS=$DESTDIR/var/lib/qubes/vm-kernels
 POLICY=$DESTDIR/etc/qubes/policy.d/30-gvpool.policy
+# read after the user's own 30-user.policy, and before Qubes Global Config's 50-config-...
+POLICY_LATE=$DESTDIR/etc/qubes/policy.d/31-gvpool.policy
 BIN=$DESTDIR/usr/local/bin
 AUTOSTART=$DESTDIR/etc/xdg/autostart/gvpool-manager.desktop
 # of versions that had fixed proxy qubes and a menu entry of their own

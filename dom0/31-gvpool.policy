@@ -1,0 +1,17 @@
+# gvpool-managed-file
+# What the window of a Tor Browser (a qube with the tag gvp-proxy) may ask
+# you for. Written by gvpool's install.sh; read after 30-gvpool.policy and
+# your own 30-user.policy, and before the files of Qubes Global Config
+# (50-config-...) and the policies of Qubes itself. So a line in
+# 30-user.policy that denies a qube something for all qubes holds for these
+# windows too, and so does one that allows it. What Qubes Global Config sets
+# is read later and does not change these lines.
+
+# Pasting out of a browser asks, as with any other qube.
+qubes.ClipboardPaste  *  @tag:gvp-proxy  @anyvm     ask
+# Sending a downloaded file asks for the qube, as with any other qube.
+qubes.Filecopy        *  @tag:gvp-proxy  @anyvm     ask
+
+# Nothing else. Without this line the proxies would have what Qubes allows
+# every qube.
+*                     *  @tag:gvp-proxy  @anyvm     deny notify=no

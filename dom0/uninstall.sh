@@ -14,7 +14,7 @@ for q in "$GUI" "$BACKEND" "$DVM"; do
 done
 remove_tor "$TOR"
 remove_tor "$SHARED"
-for f in "$AUTOSTART" "$BIN/gvpool-manager" "$POLICY"; do
+for f in "$AUTOSTART" "$BIN/gvpool-manager" "$POLICY" "$POLICY_LATE"; do
     if [ -e "$f" ] && grep -q "$FILE_MARK" "$f"; then run sudo rm -f "$f"; fi
 done
 for k in gvp-proxy gvp-tor; do
