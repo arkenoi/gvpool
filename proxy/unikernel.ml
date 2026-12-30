@@ -119,6 +119,7 @@ let motion_limit = 4096
 let unsent_limit = 1_048_576
 
 let queue_for_bridge t ty body =
+  if ty = activate then Log.info (fun f -> f "DBG activate queued");
   if ty <> motion || t.unsent_bytes < motion_limit then (
     let s = message ty body in
     Queue.push s t.unsent;
@@ -269,6 +270,7 @@ let bridge_message t picture (ty, body) =
 let rec serve_bridge t picture reader =
   Reader.message reader ~allowed:from_bridge >>= fun m ->
   t.heard <- t.heard + 1;
+  if t.heard < 12 then Log.info (fun f -> f "DBG from backend: message %d" (fst m));
   bridge_message t picture m >>= fun () -> serve_bridge t picture reader
 
 (* ---- dom0 -> backend ---- *)
@@ -324,7 +326,7 @@ let vchan_write flow s = Vchan_xen.write flow (Cstruct.of_string s) >>= function
    Said again when dom0's daemon comes back or the layout changes. *)
 let activate_browser t ~layout =
   match (t.link, t.gui) with
-  | Some _, Some _ -> Lwt.return (queue_for_bridge t activate (layout ()))
+  | Some _, Some _ -> Log.info (fun f -> f "DBG activate"); Lwt.return (queue_for_bridge t activate (layout ()))
   | _ -> Lwt.return_unit
 
 (* Serves dom0's GUI daemon, one connection after the other: when it is
