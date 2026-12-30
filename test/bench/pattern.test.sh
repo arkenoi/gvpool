@@ -133,7 +133,10 @@ copy_out() {
 }
 copy_out; check file-is-offered $? "$(calls qubes.Filecopy) calls"
 sleep 5; e2e_shot file-not-sent
-ps | grep '[c]opy-out\|[q]rexec-client' | sed 's/^/FILEOUT /' || true
+for i in 1 2 3 4 5 6 7 8; do
+    for p in $(pgrep -f '^python3 -I /bench/copy-out'); do echo "FILEOUT $(cut -d' ' -f1 /proc/uptime) $(sed -n 1p "/proc/$p/io")"; done
+    sleep 5
+done
 [ -e /run/bench/copy-out.first ] && [ -n "$(size_of "$w1")" ]; check window-outlives-a-broken-copy $?
 copy_out; check file-is-offered-again $? "$(calls qubes.Filecopy) calls"
 sent() { [ -s /run/bench/copy-out.txt ]; }
