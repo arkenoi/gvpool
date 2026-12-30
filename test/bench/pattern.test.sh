@@ -115,6 +115,32 @@ copy_in gvp-proxy-1 report.bin 1000003; check file-comes-in $? "$(cat "$BLOG/cop
 copy_in gvp-proxy-1 report.bin 5; [ "$(cat "$BLOG/copy-in.txt")" = 17 ]; check file-is-not-replaced $? "$(cat "$BLOG/copy-in.txt")"
 sleep 2; e2e_shot file
 
+# It is in the downloads now, and goes out: "Send to qube..." is in one of the
+# two lines of the strip. The other qube breaks off the first time.
+printf '#!/bin/sh\nexec python3 -I /bench/copy-out.py\n' > /etc/qubes-rpc/qubes.Filecopy
+chmod 0755 /etc/qubes-rpc/qubes.Filecopy
+copy_out() {
+    local up n
+    for up in 13 39; do
+        # shellcheck disable=SC2046
+        set -- $(e2e_browser_windows | grep "^$w1 ")
+        n=$(calls qubes.Filecopy)
+        e2e_click $(($2 + $4 - 125)) $(($3 + $5 - up))
+        asked() { [ "$(calls qubes.Filecopy)" -gt "$n" ]; }
+        wait_until 15 asked && return
+    done
+    return 1
+}
+copy_out; check file-is-offered $? "$(calls qubes.Filecopy) calls"
+sleep 5; e2e_shot file-not-sent
+[ -e /run/bench/copy-out.first ] && [ -n "$(size_of "$w1")" ]; check window-outlives-a-broken-copy $?
+copy_out; check file-is-offered-again $? "$(calls qubes.Filecopy) calls"
+sent() { [ -s /run/bench/copy-out.txt ]; }
+wait_until 60 sent
+want=$(python3 -I -c 'import random, zlib; print(zlib.crc32(random.Random(1000003).randbytes(1000003)))')
+[ "$(cat /run/bench/copy-out.txt)" = "report.bin 1000003 $want True" ]; check file-goes-out $? "$(cat /run/bench/copy-out.txt)"
+sleep 3; e2e_shot file-sent
+
 qtb-xprobe close -w "$w1"
 wait_until "$GVP_WAIT" gone gvp-proxy-1; check proxy-1-ends-with-browser $?
 all_over

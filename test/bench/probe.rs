@@ -3,7 +3,8 @@
 //! SOCKS socket. The tor stand-in notes each request, so the last one tells
 //! dom0 how it went: /ok-BYTES or /failed-REQUEST-BYTES. Then it asks for
 //! /eat, and when that is answered takes all the memory it can get. When it
-//! is cut off instead, it asks for /again until that works.
+//! is cut off instead, it asks for /again until that works. It also
+//! "downloads" what is copied into the session.
 use std::io::{Read, Result, Write};
 use std::os::unix::net::UnixStream;
 use std::process::Command;
@@ -40,9 +41,27 @@ fn get(path: &str) -> Result<usize> {
     }
 }
 
+/// Incoming files appear in the downloads, complete, as a browser does it.
+fn download() -> Result<()> {
+    let home = std::env::var("HOME").unwrap_or("/home/user".into());
+    std::fs::create_dir_all(format!("{home}/Downloads"))?;
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let Ok(qubes) = std::fs::read_dir(format!("{home}/QubesIncoming")) else { continue };
+        for f in qubes.flatten().filter_map(|d| std::fs::read_dir(d.path()).ok()).flatten().flatten() {
+            let to = format!("{home}/Downloads/{}", f.file_name().to_string_lossy());
+            if f.path().is_file() && !std::path::Path::new(&to).exists() {
+                std::fs::copy(f.path(), format!("{to}.part"))?;
+                std::fs::rename(format!("{to}.part"), to)?;
+            }
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut child = Command::new(&args[0]).args(&args[1..]).spawn()?;
+    std::thread::spawn(download);
     std::thread::spawn(|| -> Result<usize> {
         // Before the handout every connection is dropped.
         while !std::path::Path::new(GATE).exists() {
