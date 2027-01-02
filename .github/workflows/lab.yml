@@ -24,6 +24,6 @@ jobs:
       - uses: actions/cache/save@v4
         if: steps.disk.outputs.cache-hit != 'true'
         with: {path: "${{ runner.temp }}/vm", key: "${{ steps.disk.outputs.cache-primary-key }}"}
-      - run: lab/asks.sh "$RUNNER_TEMP/vm" "$PWD/cq" "$PWD/cde" "$RUNNER_TEMP/out"
+      - run: lab/plasma2.sh "$RUNNER_TEMP/vm" "$PWD/cq" "$PWD/cde" "$RUNNER_TEMP/out"
       - if: always()
         run: cd "$RUNNER_TEMP/out" && for f in *.png ; do convert "$f" -quality 55 /tmp/p.jpg && echo "PICTURE $f $(base64 -w0 /tmp/p.jpg)" ; done || true
