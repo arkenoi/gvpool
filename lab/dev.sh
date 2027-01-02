@@ -11,3 +11,4 @@ echo "=== icons"; find . | grep -i "devices\|qui-" | grep -v "\.py" | head -60
 echo "=== names"; grep -rn "set_from_icon_name\|set_icon\|icon_name\|StatusIcon\|set_from_gicon\|IconTheme\|qubes-devices" ./usr/lib/python3*/site-packages/qui | grep -v "glade:" | cut -c1-200 | head -60
 echo "=== tray"; cat ./usr/lib/python3*/site-packages/qui/devices/device_widget.py
 echo "=== unit"; cat $(find . -name "qubes-widget*")
+echo "=== short"; find . \( -name "*qubes-devices*" -o -name "qui-*" \) ! -path "*python*" ! -path "*.service" | sort; for f in $(find . -name "qubes-devices*.svg" | head -3); do head -c 600 "$f"; echo; done
