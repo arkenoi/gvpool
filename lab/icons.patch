@@ -1,0 +1,46 @@
+diff --git a/dom0/install-dom0.sh b/dom0/install-dom0.sh
+index a364166..5c45c0e 100755
+--- a/dom0/install-dom0.sh
++++ b/dom0/install-dom0.sh
+@@ -472,6 +472,15 @@ for f in "$HERE"/icons/tray/*/*; do
+     install -D -m 0644 "$f" "$t"
+     grep -qxF "$t" "$TI_LIST" || echo "$t" >> "$TI_LIST"
+ done
++# The CDE icon theme gets them as well: a theme's own pictures are found before those in
++# any hicolor folder. uninstall-dom0.sh removes the whole theme.
++NS="$HOME/.local/share/icons/NsCDE"
++if [ -d "$NS" ]; then
++    for f in "$HERE"/icons/tray/*x*/*; do
++        install -D -m 0644 "$f" "$NS/$(basename "$(dirname "$f")")/apps/$(basename "$f")"
++    done
++    gtk-update-icon-cache -q -f -t "$NS" || rm -f "$NS/icon-theme.cache"   # an old cache would hide them
++fi
+ # the widgets look their icons up when they start: restart the running ones (as a
+ # Qubes update of the widgets does)
+ for w in domains devices disk-space updates clipboard; do
+diff --git a/dom0/kde/desktop/cde-desktop b/dom0/kde/desktop/cde-desktop
+index 6327885..d3cac4b 100755
+--- a/dom0/kde/desktop/cde-desktop
++++ b/dom0/kde/desktop/cde-desktop
+@@ -224,6 +224,8 @@ place() {           # our files into the home folder. Files that exist stay as t
+         [ -e "$HOME/$f" ] || [ -L "$HOME/$f" ] && continue
+         echo "$f" >> "$STATE/files" ; mkdir -p "$(dirname "$HOME/$f")" && mv "$t/$f" "$HOME/$f"
+     done
++    x="$HOME/.local/share/icons/NsCDE"       # an old cache would hide the theme's new pictures
++    [ ! -e "$x/icon-theme.cache" ] || gtk-update-icon-cache -q -f -t "$x" 2>/dev/null || mv "$x/icon-theme.cache" "$STATE/"
+     fc-cache "$HOME/.local/share/fonts" 2>/dev/null
+     user daemon-reload && user --quiet enable "${MINE[@]}"
+ }
+diff --git a/dom0/kde/desktop/pack.sh b/dom0/kde/desktop/pack.sh
+index aca34e9..14aa435 100755
+--- a/dom0/kde/desktop/pack.sh
++++ b/dom0/kde/desktop/pack.sh
+@@ -5,6 +5,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)" ; Q="$(cd "$HERE/../../.." && pwd)" ; P=$1
+ tar -C "$H" -xJf "$P/home.tar.xz"
+ mkdir -p "$H/.local/share/icons" "$H/.config/systemd/user"
+ cp -r "$Q/dom0/cde/icon_themes/NsCDE" "$Q/dom0/kde/pointers/cde" "$H/.local/share/icons/"
++# the Qubes widgets' tray icons in the theme as well: a theme's own pictures are found before those in any hicolor folder
++for f in "$Q"/dom0/icons/tray/*x*/* ; do install -D -m 644 "$f" "$H/.local/share/icons/NsCDE/$(basename "$(dirname "$f")")/apps/$(basename "$f")" ; done
+ cp -r "$HERE"/units/* "$H/.config/systemd/user/"
+ sed -i 's/^themeGtk:.*/themeGtk: true/' "$H/.config/CdePanel/config" ; grep -qx 'themeGtk: true' "$H/.config/CdePanel/config"
+ cp "$HERE/cde-desktop" "$HERE/README.md" "$P/python.tar.xz" "$OUT/" ; cp "$F/org.kde.cdeframe.so" "$F/KWIN-VERSION" "$OUT/frame/"
