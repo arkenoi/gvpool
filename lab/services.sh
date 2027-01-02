@@ -18,7 +18,7 @@ printf '#!/bin/bash\np=$(pgrep -u ark -x "$1" | head -1) ; shift\nmapfile -d "" 
 root 'cat > /usr/local/bin/qubesd.py ; systemctl restart qubesd-stand-in' < "$L/qubesd2.py"
 root 'mkdir -p /opt/q && tar -C /opt/q -xzf - && chown -R ark /opt/q' < "$Q/dist/cde-qubes43-dom0.tar.gz"
 login ; xfce "bash /opt/q/cde-qubes43-dom0/install-dom0.sh -y" > "$O/install.log" 2>&1 ; tail -3 "$O/install.log" ; logout ; login
-T=300 root 'dnf -q -y install ImageMagick scrot xwininfo xprop xdotool libnotify xterm 2>&1 | tail -3 ; rpm -q ImageMagick scrot xwininfo xdotool libnotify'
+T=300 root 'dnf -q -y --disablerepo=qubes-dom0-cached --enablerepo=fedora --enablerepo=updates install ImageMagick scrot xwininfo xprop xdotool libnotify xterm 2>&1 | tail -3 ; rpm -q scrot xwininfo xterm' || exit 1
 for v in old new ; do for n in 04 07 10 15 16 18 19 20 ; do
     f=$(ls "$PWD/$v-win/dom0/$n"-*.sh) ; mkdir -p "/tmp/s/$v" ; m=$(bash "$L/extract.sh" "$f" "/tmp/s/$v/$n" 2>&1)
     [ "$m" = EXP ] && { { echo 'cat <<EOF' ; cat "/tmp/s/$v/$n" ; echo EOF ; } > /tmp/g.sh ; env -i bash /tmp/g.sh > "/tmp/s/$v/$n" ; }
@@ -31,7 +31,7 @@ printf '#!/bin/bash\n[ "$1" = tb ] && echo win-idd-testbed ; exit 0\n' > /usr/lo
 printf '#!/bin/bash\ncase "$*" in *--tags*) echo tb ;; *) echo tb ; echo other ;; esac\n' > /usr/local/bin/qvm-ls ; chmod 755 /usr/local/bin/qvm-*
 U="inside xfce4-session" ; n() { grep -ac member=CheckAuthorization /tmp/mon.txt ; }
 dbus-monitor --system "member=CheckAuthorization" > /tmp/mon.txt & sleep 3
-$U xfconf-query -c xfce4-notifyd -p /notification-log -n -t bool -s true ; $U xfconf-query -c xfce4-notifyd -p /log-level -n -t string -s always
+$U xfconf-query -c xfce4-notifyd -p /notification-log -n -t bool -s true ; $U xfconf-query -c xfce4-notifyd -p /log-level -n -t string -s always ; pkill -u ark xfce4-screensav ; $U xset s off -dpms
 for i in 1 2 3 4 ; do $U setsid -f xterm -T "window $i" -geometry 40x8+$((i*150))+$((i*90)) -e sleep 900 ; sleep 1 ; done ; sleep 3
 k=0 ; for w in $($U xdotool search --onlyvisible --class xterm) ; do k=$((k+1)) ; [ $k = 4 ] && q=other || q=tb ; $U xprop -id $w -f _QUBES_VMNAME 8s -set _QUBES_VMNAME $q ; done ; echo "$k windows"
 run() { # run VERSION SERVICE ARG USER OUT
@@ -40,12 +40,11 @@ run() { # run VERSION SERVICE ARG USER OUT
 what() { # what a service gave, without what differs each time
     echo "ends with $(cat "$1.rc")" ; sed 's/([0-9]* s ago)//' "$1.err" | head -3 ; if tar -tf "$1" > /dev/null 2>&1 && [ -s "$1" ] ; then d=$(mktemp -d) ; tar -C $d -xf "$1" ; (cd $d ; for f in $(ls) ; do case $f in *.png) echo "$f $(identify -format '%wx%h %#' "$f" | cut -c1-24)" ;; *) sed "s/^/$f: /" "$f" ;; esac ; done) ; else sed 's/now_unix_us=[0-9]*//' "$1" ; fi ; }
 for who in ark root ; do for s in "04 tb" "15 tb" "16 tb" "10 query" "10 500x300" "18 HELLO" "20 tb" "19 tb" "07 tb" "04 other" "16 other" ; do set -- $s
+    case $1 in 19|07|20) $U notify-send -a "Qube: tb" -t 40000 "tb: hello" "text" ; sleep 4 ;; esac
     for v in old new ; do
-        case $1 in 19|07|20) $U notify-send -a "Qube: tb" -t 20000 "tb: hello" "text" ; sleep 2 ;; esac
         [ "$1 $2" = "10 500x300" ] && { run old 10 400x200 ark /tmp/x ; }
         sleep 1 ; a=$(n) ; t=$(date +%s%N) ; run $v $1 $2 $who /tmp/out.$v ; t=$((($(date +%s%N)-t)/1000000)) ; sleep 3 ; eval "q$v=$(($(n)-a)) ; t$v=$t" ; what /tmp/out.$v > /tmp/w.$v
-        case $1 in 19|07|20) sleep 19 ;; esac
-    done ; same=same ; cmp -s /tmp/w.old /tmp/w.new || same=DIFFERENT
+    done ; case $1 in 19|07|20) sleep 32 ;; esac ; same=same ; cp /tmp/out.new /tmp/last.$1 ; cmp -s /tmp/w.old /tmp/w.new || same=DIFFERENT
     echo "$who $1 $2: $same, questions $qold -> $qnew, ms $told -> $tnew" ; [ $same = same ] && head -4 /tmp/w.new | cut -c1-150 | sed 's/^/      /' || { diff /tmp/w.old /tmp/w.new | cut -c1-170 | head -12 ; }
 done ; done
 echo END
