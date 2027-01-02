@@ -18,7 +18,8 @@ printf '#!/bin/bash\np=$(pgrep -u ark -x "$1" | head -1) ; shift\nmapfile -d "" 
 root 'cat > /usr/local/bin/qubesd.py ; systemctl restart qubesd-stand-in' < "$L/qubesd2.py"
 root 'mkdir -p /opt/q && tar -C /opt/q -xzf - && chown -R ark /opt/q' < "$Q/dist/cde-qubes43-dom0.tar.gz"
 login ; xfce "bash /opt/q/cde-qubes43-dom0/install-dom0.sh -y" > "$O/install.log" 2>&1 ; tail -3 "$O/install.log" ; logout ; login
-T=300 root 'dnf -q -y --disablerepo=qubes-dom0-cached --enablerepo=fedora --enablerepo=updates install ImageMagick scrot xwininfo xprop xdotool libnotify xterm 2>&1 | tail -3 ; rpm -q scrot xwininfo xterm' || exit 1
+mkdir -p /tmp/rpms ; docker run --rm -v /tmp/rpms:/r fedora:41 bash -c 'dnf -q -y download --resolve --destdir=/r scrot xwininfo xterm > /tmp/l 2>&1 || tail -5 /tmp/l ; chmod -R a+rX /r' ; ls /tmp/rpms | wc -l
+tar -C /tmp/rpms -cf - . | root 'mkdir -p /tmp/r && tar -C /tmp/r -xf - && cd /tmp/r && l=() && for f in *.rpm ; do rpm -q "$(rpm -qp --qf "%{NAME}" "$f" 2>/dev/null)" > /dev/null || l+=("$f") ; done ; rpm -i --nodeps "${l[@]}" 2>&1 | grep -v NOKEY | tail -5 ; rpm -q scrot xwininfo xterm && for x in scrot xwininfo xterm ; do ldd /usr/bin/$x | grep "not found" ; done ; true' || exit 1
 for v in old new ; do for n in 04 07 10 15 16 18 19 20 ; do
     f=$(ls "$PWD/$v-win/dom0/$n"-*.sh) ; mkdir -p "/tmp/s/$v" ; m=$(bash "$L/extract.sh" "$f" "/tmp/s/$v/$n" 2>&1)
     [ "$m" = EXP ] && { { echo 'cat <<EOF' ; cat "/tmp/s/$v/$n" ; echo EOF ; } > /tmp/g.sh ; env -i bash /tmp/g.sh > "/tmp/s/$v/$n" ; }
