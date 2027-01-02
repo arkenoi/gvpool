@@ -46,7 +46,7 @@ T=900 xfce "bash -c 'echo y | $P/plasma-beside install'" > "$O/install2.log" 2>&
 xfce 'xfce4-session-logout --logout' ; sleep 6
 glogin plasma plasmashell ; sleep 25 ; root 'rpm -q gtk3 plasma-workspace ; for w in devices clipboard ; do systemctl --user -M ark@ status qubes-widget@qui-$w --no-pager | head -4 ; done ; cat /home/ark/.config/gtk-3.0/settings.ini' ; look "first login" ; shot plasma
 plasma 'kwriteconfig6 --file kdeglobals --group Icons --key Theme NsCDE' ; plasma 'sed -i s/gtk-icon-theme-name=.*/gtk-icon-theme-name=NsCDE/ /home/ark/.config/gtk-3.0/settings.ini'
-for i in 1 2 3 4 5 6 ; do plasma 'busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logout' ; sleep 5 ; glogin "" plasmashell ; sleep 14 ; look "login $i" ; done
+for i in 1 2 3 4 5 6 ; do plasma 'busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logout' ; sleep 5 ; glogin plasma plasmashell ; sleep 14 ; look "login $i" ; done
 for s in 1.5 2 1 ; do plasma "kscreen-doctor output.1.scale.$s" > /dev/null ; sleep 5 ; look "scale $s" ; done
 plasma 'pgrep -u ark -a "xsettingsd|kded6|xembedsniproxy"' ; root 'cat /home/ark/.config/xsettingsd/xsettingsd.conf | head -20'
 for t in Breeze_Dark Adwaita NsCDE ; do plasma "sed -i s/gtk-icon-theme-name=.*/gtk-icon-theme-name=$t/ /home/ark/.config/gtk-3.0/settings.ini" ; plasma "sed -i 's,Net/IconThemeName.*,Net/IconThemeName \"$t\",' /home/ark/.config/xsettingsd/xsettingsd.conf" ; root 'pkill -HUP -u ark xsettingsd' ; look "icon theme $t" ; done
