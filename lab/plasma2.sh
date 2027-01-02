@@ -52,3 +52,4 @@ again ; look "login with the theme"
 root "mv $A/hicolor /tmp/h-away" ; again ; look "login without our hicolor folder" ; root "$U restart $W" ; look "the widget anew, without it" ; root "mv /tmp/h-away $A/hicolor"
 for f in $(root "ls /tmp/sni-*.png") ; do root "cat $f" > "$O/$(basename "$f")" ; done
 vm off
+# the pictures at 16 pixels, sharp again
