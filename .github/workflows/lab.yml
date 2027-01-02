@@ -6,7 +6,7 @@ jobs:
   ask:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy: {fail-fast: false, matrix: {what: [menu, polkit]}}
+    strategy: {fail-fast: false, matrix: {include: [{what: menu, f: 41}, {what: polkit, f: 41}, {what: polkit, f: 44}]}}
     steps:
       - uses: actions/checkout@v5
-      - run: docker run --rm --privileged -v "$PWD/lab:/t:ro" fedora:41 bash "/t/${{ matrix.what }}.sh"
+      - run: docker run --rm --privileged -v "$PWD/lab:/t:ro" "fedora:${{ matrix.f }}" bash "/t/${{ matrix.what }}.sh"
