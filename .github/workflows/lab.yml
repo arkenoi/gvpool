@@ -3,7 +3,13 @@ name: lab
 on: {push: {branches: [claude/project-thread-cp7z4c], paths: ["lab/**", ".github/workflows/lab.yml"]}}
 permissions: {contents: read}
 jobs:
+  dev44:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker run --rm -v "$PWD/lab:/t:ro" fedora:41 bash /t/dev44.sh
   vm:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
