@@ -268,7 +268,7 @@ c, hours, minute, names, start = collections.Counter(), collections.Counter(), c
 def prog(pid):
     try:
         with open('/proc/%d/cmdline' % int(pid), 'rb') as f: a = f.read().decode('utf-8', 'replace').split('\0')
-        n = os.path.basename(a[0].split(' ')[0])
+        n = os.path.basename(a[0].split(' ')[0]) or open('/proc/%d/comm' % int(pid)).read().strip()
         return n + (' ' + os.path.basename(a[1]) if n.startswith(('python', 'bash', 'sh')) and len(a) > 1 else '')
     except (OSError, ValueError, IndexError): return 'a program that has ended'
 def conn(s):
@@ -320,6 +320,10 @@ PY
     else bad "the counting did not start"; sudo journalctl -u "$COUNTER" -n 5 --no-pager -o cat; fi
     echo "  polkitd's starts in the last three days, and why:"
     sudo journalctl -q --since -3days --no-pager -o short -u polkit 2>/dev/null | grep -E "Started|Stopped|Main process|Killed|killed|Failed|oom" | tail -8 | sed 's/^/    /'
+    # Xfce's power manager asks about ten times whenever anything logs in or out
+    echo "  logins in the last day, by service and user:"
+    sudo journalctl -q --since -1day --no-pager -o cat -g 'session opened for user' 2>/dev/null | sed -nE 's/^pam_[a-z]+\(([^:)]*):session\): session opened for user ([^( ]*).*/\1 \2/p' | sort | uniq -c | sort -rn | head -12 | sed 's/^/    /'
+    echo "  new sessions in the last day: $(sudo journalctl -q --since -1day --no-pager -o cat -u systemd-logind -g '^New session' 2>/dev/null | grep -c .)"
 }
 
 go() { echo "  $(mem)"; menu_off; panel_new; polkit_on; count_on; echo "  $(mem)"; }

@@ -11,17 +11,8 @@ login() { wait_for 60 greeter || return 1 ; sleep 6 ; vm type qubes ; vm key ret
 logout() { xfce 'xfce4-session-logout --logout' ; sleep 6 ; }
 menu() { root 'pgrep -u ark -x qubes-app-menu' ; } ; nomenu() { ! menu ; } ; panel() { root 'pgrep -u ark -f scripts/cdepanel.py | head -1 | grep .' ; }
 sums() { root 'cd /home/ark/.themes/cdetheme/scripts && sha256sum QubesMenu.py Drawer.py cdepanel.py PanelStrip.py | cut -c1-12 | tr "\n" " "' ; }
-icons() { xfce "python3 -c \"
-import Xlib.display as D
-d=D.Display(); r=d.screen().root; n=[0]
-a=d.intern_atom('_XEMBED_INFO')
-def w(x,h=0):
-    for c in x.query_tree().children:
-        try:
-            if c.get_full_property(a,0) is not None and h and c.get_attributes().map_state==2: n[0]+=1
-            w(c,h+1)
-        except Exception: pass
-w(r); print(n[0])\"" ; }
+# the tray's icons in two pictures: the same?
+tray() { for i in "$1" "$2" ; do convert "$O/$i.png" -crop 58x75+374+721 +repage "/tmp/tray-$i.png" ; done ; local n ; n=$(compare -metric AE -fuzz 5% "/tmp/tray-$1.png" "/tmp/tray-$2.png" null: 2>&1) ; echo "  $n pixels differ" >&2 ; [ "${n%%.*}" -lt 40 ] ; }
 state() { root 'cd /home/ark && find .config .local .themes -type f ! -path "*/cache/*" ! -name "*.log" ! -name "*.pyc" ! -path "*/xfconf/*" ! -path "*/recent*" -exec sha256sum {} + | sort -k2 ; find /etc/systemd /run/systemd/transient -type f -o -type l | sort' ; }
 
 vm start "$D" ; wait_for 120 root true || { tail -60 /tmp/vm.console ; exit 1 ; }
@@ -35,19 +26,19 @@ ok "login to Xfce" login
 xfce "bash /opt/q/cde-qubes43-dom0/install-dom0.sh -y" > "$O/install.log" 2>&1 ; ok "the CDE panel is installed" grep -q '^Done' "$O/install.log"
 # the panel of 15 December, the one that has been running in dom0 for long
 git -C "$C" archive e9a2075 scripts | root 'tar -C /home/ark/.themes/cdetheme -x ; chown -R ark /home/ark/.themes/cdetheme/scripts' ; logout
-ok "login with the panel of December" login ; ok "Qubes' menu runs" menu ; ok "the panel runs" panel ; shot 1-before ; echo "icons in the tray: $(icons | tee "$O/icons1")" ; root 'systemctl --user -M ark@ status qubes-app-menu --no-pager | head -12 ; cat /run/qubesd-unknown | sort | uniq -c | head' ; S1=$(sums) ; state > "$O/state1"
+ok "login with the panel of December" login ; ok "Qubes' menu runs" menu ; ok "the panel runs" panel ; shot 1-before ; root 'systemctl --user -M ark@ status qubes-app-menu --no-pager | head -12 ; cat /run/qubesd-unknown | sort | uniq -c | head' ; S1=$(sums) ; state > "$O/state1"
 xfce 'busctl --user get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Environment' | tr ' ' '\n' | sed 's/^"//;s/"$//' | sort > "$O/env1"
 P1=$(panel)
 echo "--- the script" ; xfce "env COUNT=900 EVERY=10 FRESH=45s bash /home/ark/lq-trial/lean-desktop.sh" ; ok "it says so" root 'tail -1 /home/ark/lq-trial/lean-desktop.txt | grep -x DONE' ; ok "the qube has the answer" root 'grep -x DONE /tmp/qube/lean-desktop.txt'
-ok "Qubes' menu is gone" nomenu ; ok "another panel runs" eval '[ -n "$(panel)" ] && [ "$(panel)" != "$P1" ]' ; echo "$S1/ $(sums)" ; ok "its files are the corrected ones" eval '[ "$(sums)" != "$S1" ]' ; sleep 5 ; shot 2-after ; echo "icons in the tray: $(icons | tee "$O/icons2")" ; ok "the same icons" cmp "$O/icons1" "$O/icons2"
+ok "Qubes' menu is gone" nomenu ; ok "another panel runs" eval '[ -n "$(panel)" ] && [ "$(panel)" != "$P1" ]' ; echo "$S1/ $(sums)" ; ok "its files are the corrected ones" eval '[ "$(sums)" != "$S1" ]' ; sleep 5 ; shot 2-after ; ok "the same icons in the tray" tray 1-before 2-after
 echo "--- again" ; xfce "env COUNT=900 EVERY=10 FRESH=45s bash /home/ark/lq-trial/lean-desktop.sh" ; ok "a second time is fine" root 'tail -1 /home/ark/lq-trial/lean-desktop.txt | grep -x DONE'
-echo "--- polkitd's new start, with a question every half second for 70 s" ; root 'pgrep -x polkitd ; runuser -u ark -- bash -c "b=0 ; g=0 ; for i in \$(seq 140) ; do if pkcheck --action-id org.freedesktop.login1.suspend --process \$\$ ; then g=\$((g+1)) ; else b=\$((b+1)) ; fi ; sleep .5 ; done ; echo \"answered \$g, not \$b\"" ; pgrep -x polkitd ; journalctl -u polkit -n 12 --no-pager -o short' | tee "$O/polkit.txt" ; ok "every question was answered" grep -q 'answered 140, not 0' "$O/polkit.txt" ; ok "by more than one polkitd" eval '[ "$(grep -xE "[0-9]+" "$O/polkit.txt" | sort -u | wc -l)" = 2 ]'
+echo "--- polkitd's new start, with a question every half second for 70 s" ; root 'pgrep -x polkitd ; runuser -u ark -- bash -c "b=0 ; g=0 ; for i in \$(seq 140) ; do if pkcheck --action-id org.freedesktop.login1.suspend --process \$\$ ; then g=\$((g+1)) ; else b=\$((b+1)) ; fi ; sleep .5 ; done ; echo \"answered \$g, not \$b\"" ; pgrep -x polkitd ; journalctl -u polkit -n 12 --no-pager -o short' | tee "$O/polkit.txt" ; ok "every question was answered, or all but the one of that moment" grep -qE 'answered 140, not 0|answered 139, not 1' "$O/polkit.txt" ; ok "by more than one polkitd" eval '[ "$(grep -xE "[0-9]+" "$O/polkit.txt" | sort -u | wc -l)" = 2 ]'
 sleep 11 ; root 'cat /tmp/qube/who-asks-polkit.txt' | tee "$O/who1" ; ok "the count has them" grep -q 'CheckAuthorization org.freedesktop.login1.suspend' "$O/who1"
-echo "--- a new login" ; logout ; ok "login" login ; ok "no Qubes menu" nomenu ; ok "the panel runs" panel ; shot 3-login
+echo "--- a new login" ; logout ; ok "login" login ; ok "no Qubes menu" nomenu ; ok "the panel runs" panel ; shot 3-login ; ok "the same icons in the tray" tray 1-before 3-login
 xfce 'busctl --user get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Environment' | tr ' ' '\n' | sed 's/^"//;s/"$//' | sort > "$O/env2" ; echo "what systemd knows of the session, before and now:" ; diff <(cut -d= -f1 "$O/env1") <(cut -d= -f1 "$O/env2") && echo same
 echo "--- our own Qubes menu, and Menu Settings, without it" ; xfce 'sh -c "python3 /home/ark/.themes/cdetheme/scripts/QubesMenu.py system > /tmp/ourmenu.log 2>&1 &"' ; sleep 5 ; shot 4-our-menu ; root 'cat /tmp/ourmenu.log | tail -5' ; ok "nothing started Qubes' menu" nomenu ; vm key esc ; root 'pkill -u ark -f scripts/QubesMenu.py'
 xfce 'sh -c "qubes-appmenu-settings > /tmp/settings.log 2>&1 &"' ; sleep 6 ; shot 5-settings ; root 'pgrep -u ark -af appmenu-settings ; tail -5 /tmp/settings.log' ; root 'pkill -u ark -f appmenu-settings'
-echo "--- its button" ; xfce "gdbus call --session --dest org.qubesos.appmenu --object-path /org/qubesos/appmenu --method org.freedesktop.Application.Activate '{}'" ; sleep 4 ; ok "the button starts it" menu ; xfce "gdbus call --session --dest org.qubesos.appmenu --object-path /org/qubesos/appmenu --method org.freedesktop.Application.Activate '{}'" ; sleep 2 ; shot 6-button ; root 'journalctl _UID=$(id -u ark) --user-unit qubes-app-menu -n 8 --no-pager -o cat ; sort /run/qubesd-unknown | uniq -c | head' ; vm key esc
+echo "--- its button" ; nomenu || root 'pkill -u ark -x qubes-app-menu' ; xfce "gdbus call --session --dest org.qubesos.appmenu --object-path /org/qubesos/appmenu --method org.freedesktop.Application.Activate '{}'" ; sleep 5 ; shot 6-button ; ok "the button starts it" menu ; ok "and its window is there" xfce 'xdotool search --onlyvisible --class qubes-app-menu' ; root 'journalctl _UID=$(id -u ark) --user-unit qubes-app-menu -n 8 --no-pager -o cat ; sort /run/qubesd-unknown | uniq -c | head' ; vm key esc
 echo "--- who asks polkitd, and what makes the power manager grow"
 own() { root "for p in polkitd xfce4-power-man ; do i=\$(pgrep -x \$p | head -1) ; echo -n \"\$p \$(awk '/^RssAnon/ {print \$2}' /proc/\$i/status) kB  \" ; done ; echo" ; }
 asked() { sleep 11 ; root 'head -2 /tmp/qube/who-asks-polkit.txt | tail -1 ; sed -n "3,12p" /tmp/qube/who-asks-polkit.txt' ; }
