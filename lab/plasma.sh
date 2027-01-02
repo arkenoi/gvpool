@@ -17,10 +17,12 @@ glogin() { wait_for 60 greeter2 || return 1 ; [ -z "$1" ] || root "busctl call o
 greeter2() { root 'pgrep -x lightdm-gtk-gre && ! pgrep -u ark -x "xfce4-session|kwin_wayland"' ; }
 # the tray's pictures as Plasma has them
 cat > /tmp/sni.py <<'P'
-import dbus, hashlib, sys
+import hashlib
+from gi.repository import Gio
 from PIL import Image
-b = dbus.SessionBus(); W = 'org.kde.StatusNotifierWatcher'
-g = lambda n, p, i, k: dbus.Interface(b.get_object(n, p), 'org.freedesktop.DBus.Properties').Get(i, k)
+b = Gio.bus_get_sync(Gio.BusType.SESSION); W = 'org.kde.StatusNotifierWatcher'
+from gi.repository import GLib
+g = lambda n, p, i, k: b.call_sync(n, p, 'org.freedesktop.DBus.Properties', 'Get', GLib.Variant('(ss)', (i, k)), None, 0, 5000, None).unpack()[0]
 for it in sorted(g(W, '/StatusNotifierWatcher', W, 'RegisteredStatusNotifierItems')):
     n, _, p = it.partition('/'); I = 'org.kde.StatusNotifierItem'
     try:
@@ -42,7 +44,7 @@ printf 'Section "InputClass"\nIdentifier "k"\nMatchIsKeyboard "on"\nOption "XkbL
 glogin "" xfce4-session ; sleep 8 ; xfce "bash /opt/q/cde-qubes43-dom0/install-dom0.sh -y" > "$O/install.log" 2>&1 ; tail -2 "$O/install.log"
 T=900 xfce "bash -c 'echo y | $P/plasma-beside install'" > "$O/install2.log" 2>&1 ; tail -3 "$O/install2.log"
 xfce 'xfce4-session-logout --logout' ; sleep 6
-glogin plasma plasmashell ; sleep 25 ; root 'rpm -q python3-dbus gtk3 plasma-workspace ; for w in devices clipboard ; do systemctl --user -M ark@ status qubes-widget@qui-$w --no-pager | head -4 ; done ; cat /home/ark/.config/gtk-3.0/settings.ini' ; look "first login" ; shot plasma
+glogin plasma plasmashell ; sleep 25 ; root 'rpm -q gtk3 plasma-workspace ; for w in devices clipboard ; do systemctl --user -M ark@ status qubes-widget@qui-$w --no-pager | head -4 ; done ; cat /home/ark/.config/gtk-3.0/settings.ini' ; look "first login" ; shot plasma
 plasma 'kwriteconfig6 --file kdeglobals --group Icons --key Theme NsCDE' ; plasma 'sed -i s/gtk-icon-theme-name=.*/gtk-icon-theme-name=NsCDE/ /home/ark/.config/gtk-3.0/settings.ini'
 for i in 1 2 3 4 5 6 ; do plasma 'busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logout' ; sleep 5 ; glogin "" plasmashell ; sleep 14 ; look "login $i" ; done
 for s in 1.5 2 1 ; do plasma "kscreen-doctor output.1.scale.$s" > /dev/null ; sleep 5 ; look "scale $s" ; done
