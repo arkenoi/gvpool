@@ -1,7 +1,5 @@
 #!/bin/bash
-# the devices widget of Qubes 4.4's testing packages against 4.3's
-cd /tmp; dnf -q -y install cpio diffutils 'dnf-command(download)' > /dev/null 2>&1
-for v in 4.3/current 4.4/current-testing; do n=${v%%/*}; printf '[q%s]\nname=q\nbaseurl=https://yum.qubes-os.org/r%s/dom0/fc41\ngpgcheck=0\n' "$n" "$v" > /etc/yum.repos.d/q$n.repo; done
-for n in 4.3 4.4; do mkdir -p d$n x$n; (cd d$n; dnf -q download --repo q$n qubes-desktop-linux-manager qubes-artwork --arch noarch 2>&1 | tail -3; ls); (cd x$n; for f in ../d$n/*.rpm; do rpm2cpio $f | cpio -idm --quiet; done); done
-for n in 4.3 4.4; do echo "=== icons $n"; (cd x$n; find . \( -name "*qubes-devices*" -o -name "qui-*" \) -path "*icons*" | sort); done
-echo "=== diff"; diff -ru --exclude=__pycache__ --exclude="*.pyc" x4.3/usr/lib/python3.13/site-packages/qui x4.4/usr/lib/python3.13/site-packages/qui | head -300; diff -r x4.3/lib/systemd x4.4/lib/systemd 2>&1 | head; diff -r x4.3/usr/lib/systemd x4.4/usr/lib/systemd 2>&1 | head -20; diff -r x4.3/etc x4.4/etc | head -30; cat x4.4/etc/xdg/autostart/qui-devices.desktop
+# where are the 4.4 packages, and the devices widget in them
+cd /tmp; for r in r4.4 r4.4/current-testing/dom0 r4.4/unstable/dom0 r4.4/current/dom0; do echo "== $r"; curl -sL "https://yum.qubes-os.org/$r/" | grep -o 'href="[^"]*"' | head -20; done
+dnf -q -y install cpio diffutils 'dnf-command(download)' > /dev/null 2>&1
+for b in current-testing current; do for fc in fc41 fc42 fc43 fc44; do printf '[q]\nname=q\nbaseurl=https://yum.qubes-os.org/r4.4/%s/dom0/%s\ngpgcheck=0\n' $b $fc > /etc/yum.repos.d/q.repo; echo "$b $fc"; dnf -q --refresh repoquery --repo q 'qubes-desktop-linux-manager*' 2>&1 | tail -3; done; done
