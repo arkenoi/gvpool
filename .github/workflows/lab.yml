@@ -3,13 +3,7 @@ name: lab
 on: {push: {branches: [claude/project-thread-cp7z4c], paths: ["lab/**", ".github/workflows/lab.yml"]}}
 permissions: {contents: read}
 jobs:
-  dev:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - run: docker run --rm -v "$PWD/lab:/t:ro" fedora:41 bash /t/dev.sh
   vm:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -30,6 +24,6 @@ jobs:
       - uses: actions/cache/save@v4
         if: steps.disk.outputs.cache-hit != 'true'
         with: {path: "${{ runner.temp }}/vm", key: "${{ steps.disk.outputs.cache-primary-key }}"}
-      - run: lab/vm.sh "$RUNNER_TEMP/vm" "$PWD/cq" "$PWD/cde" "$RUNNER_TEMP/out"
+      - run: lab/devvm.sh "$RUNNER_TEMP/vm" "$PWD/cq" "$PWD/cde" "$RUNNER_TEMP/out"
       - if: always()
-        run: cd "$RUNNER_TEMP/out" && for f in *.png ; do convert "$f" -resize 900x -quality 55 /tmp/p.jpg && echo "PICTURE $f $(base64 -w0 /tmp/p.jpg)" ; done || true
+        run: cd "$RUNNER_TEMP/out" && for f in *.png ; do convert "$f" -quality 55 /tmp/p.jpg && echo "PICTURE $f $(base64 -w0 /tmp/p.jpg)" ; done || true
