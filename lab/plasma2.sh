@@ -30,7 +30,7 @@ for it in sorted(g(W, '/StatusNotifierWatcher', W, 'RegisteredStatusNotifierItem
         if not px: print(' ', t, 'by name', g(n, '/' + p, I, 'IconName')); continue
         w, h, d = max(px, key=lambda x: x[0]); d = bytes(d)
         s = hashlib.sha256(d).hexdigest()[:8]; print('  %-14s %dx%d %s' % (t[:14], w, h, s))
-        if 'dev' in t: Image.frombytes('RGBA', (int(w), int(h)), d, 'raw', 'RGBA').resize((128, 128), 0).convert('L').save('/tmp/sni-%s.png' % s)
+        if True: Image.frombytes('RGBA', (int(w), int(h)), d, 'raw', 'RGBA').resize((128, 128), 0).convert('L').save('/tmp/sni-%s.png' % s)
     except Exception as e: print(' ', it, repr(e)[:100])
 P
 look() { sleep 3 ; echo "$1:" ; root 'chmod a+r /tmp/sni.py' ; plasma 'python3 /tmp/sni.py' ; }
@@ -43,28 +43,6 @@ root 'rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-41-primary /etc/pki/rpm-g
 printf 'Section "InputClass"\nIdentifier "k"\nMatchIsKeyboard "on"\nOption "XkbLayout" "us,ru"\nOption "XkbOptions" "grp:shifts_toggle"\nEndSection\n' | root 'cat > /etc/X11/xorg.conf.d/00-keyboard.conf ; systemctl restart lightdm'
 glogin "" xfce4-session ; sleep 8 ; xfce "bash /opt/q/cde-qubes43-dom0/install-dom0.sh -y" > "$O/install.log" 2>&1 ; tail -2 "$O/install.log"
 T=900 xfce "bash -c 'echo y | $P/plasma-beside install'" > "$O/install2.log" 2>&1 ; tail -3 "$O/install2.log"
-cat > /tmp/asks.sh <<'P'
-exec > /tmp/asks.txt 2>&1
-n() { grep -c member=CheckAuthorization /tmp/mon.txt ; }
-own() { for p in polkitd xfce4-power-man ; do i=$(pgrep -x $p | head -1) ; echo -n "$p $(awk '/^RssAnon/ {print $2}' /proc/$i/status) kB  " ; done ; echo ; }
-dbus-monitor --system "member=CheckAuthorization" "type=signal,sender=org.freedesktop.login1" "type=signal,sender=org.freedesktop.PolicyKit1" > /tmp/mon.txt & sleep 8
-case_() { local w=$1 a t=$(date '+%F %T') ; shift ; sleep 1 ; a=$(n) ; for i in $(seq $N) ; do "$@" > /dev/null 2>&1 ; done ; sleep 5 ; echo "$w, $N times: $(($(n)-a)) questions; in the journal: $(journalctl -q --since "$t" -o cat | grep -c 'New session') new sessions, $(journalctl -q --since "$t" -o cat | grep -c 'session opened for user ark') pam ark, $(journalctl -q --since "$t" -o cat | grep -c 'session opened for user root') pam root" ; }
-grep -H systemd /etc/pam.d/{runuser,runuser-l,sudo,sudo-i,su,su-l,system-auth,systemd-user} ; rpm -q systemd sudo util-linux ; own
-N=20 ; N=20
-case_ "nothing" sleep .2
-case_ "sudo -u ark from a service" sudo -u ark true
-sudo -u ark env | sort > /tmp/env1
-echo 'Defaults:root !pam_session' > /etc/sudoers.d/90-quiet ; chmod 440 /etc/sudoers.d/90-quiet ; visudo -c | tail -3
-case_ "the same with the line for sudo" sudo -u ark true
-case_ "sudo to root with the line" sudo true
-sudo -u ark env | sort > /tmp/env2 ; echo "environment, before and with the line:" ; diff /tmp/env1 /tmp/env2
-sudo -u ark id ; sudo -u ark env DISPLAY=:0 XAUTHORITY=/home/ark/.Xauthority xprop -root -notype _NET_SUPPORTED | cut -c1-60
-runuser -u ark -- sudo -n id -u ; runuser -u ark -- sudo -n -u ark true ; echo "ark's own sudo: $?"
-own ; N=300 ; case_ "sudo -u ark with the line" sudo -u ark true ; own
-echo END
-P
-root 'cat > /tmp/asks.sh ; systemd-run -q --unit=asks bash /tmp/asks.sh' < /tmp/asks.sh
-for i in $(seq 20) ; do sleep 10 ; root 'tail -1 /tmp/asks.txt' | grep -q '^END' && break ; done ; root 'cat /tmp/asks.txt'
 xfce 'xfce4-session-logout --logout' ; sleep 6
 U='systemctl --user -M ark@' ; W='qubes-widget@qui-devices' ; A=/home/ark/.local/share/icons
 glogin plasma plasmashell ; sleep 25 ; look "first login"
@@ -72,5 +50,5 @@ plasma 'kwriteconfig6 --file kdeglobals --group Icons --key Theme NsCDE' ; plasm
 again() { plasma 'busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logout' ; sleep 5 ; glogin plasma plasmashell ; sleep 14 ; }
 again ; look "login with the theme"
 root "mv $A/hicolor /tmp/h-away" ; again ; look "login without our hicolor folder" ; root "$U restart $W" ; look "the widget anew, without it" ; root "mv /tmp/h-away $A/hicolor"
-again ; look "login with both"
+for f in $(root "ls /tmp/sni-*.png") ; do root "cat $f" > "$O/$(basename "$f")" ; done
 vm off
