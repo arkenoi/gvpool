@@ -20,7 +20,7 @@ jobs:
         with: {path: "${{ runner.temp }}/vm", key: "disk-${{ hashFiles('cq/dom0/kde/session/test/image.sh') }}"}
       - run: |
           [ -s "$RUNNER_TEMP/vm/initrd" ] || docker run --rm --privileged -v "$PWD/cq/dom0/kde/session/test:/t:ro" -v "$RUNNER_TEMP/vm:/o" fedora:41 bash /t/image.sh /o
-          (cd cq && git apply ../lab/icons.patch && ./build.sh > /tmp/b.log 2>&1) || { tail -20 /tmp/b.log ; exit 1 ; } ; sudo chown -R "$(id -u)" "$RUNNER_TEMP/vm"
+          (cd cq && ./build.sh > /tmp/b.log 2>&1) || { tail -20 /tmp/b.log ; exit 1 ; } ; sudo chown -R "$(id -u)" "$RUNNER_TEMP/vm"
       - uses: actions/cache/save@v4
         if: steps.disk.outputs.cache-hit != 'true'
         with: {path: "${{ runner.temp }}/vm", key: "${{ steps.disk.outputs.cache-primary-key }}"}
